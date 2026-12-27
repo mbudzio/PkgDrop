@@ -302,7 +302,7 @@ public final class SendQueue: @unchecked Sendable {
         } catch {
             let p = error as? Problem ?? Problem("Nieoczekiwany błąd: \(error.localizedDescription)", "Unexpected error: \(error.localizedDescription)")
             sync { it.view.state = .failed; it.view.error = p; it.view.note = nil; it.view.speed = 0 }
-            log("Error: \(it.view.file): \(p.pl)")
+            log("Error: \(it.view.file): \(p.en)")
             finished(it)
         }
     }
