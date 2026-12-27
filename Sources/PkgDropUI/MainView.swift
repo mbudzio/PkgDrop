@@ -16,6 +16,7 @@ public struct RootView: View {
         .background(Color.page)
         .frame(minWidth: 820, idealWidth: 960, maxWidth: .infinity, minHeight: 560, idealHeight: 640, maxHeight: .infinity)
         .ignoresSafeArea()
+        .preferredColorScheme(.dark)
         .alert(tr("Nie dodano wszystkich plików", "Some files weren't added"), isPresented: Binding(get: { model.message != nil }, set: { if !$0 { model.message = nil } })) {
             Button("OK") {}
         } message: { Text(model.message ?? "") }
@@ -27,21 +28,48 @@ struct MainView: View {
     @Environment(\.openWindow) private var openWindow
     @State private var over = false
     @State private var pasting = false
+    @State private var filter: Filt = .all
+
+    enum Filt: CaseIterable {
+        case all, active, done
+        var label: String {
+            switch self {
+            case .all: return tr("Wszystkie", "All")
+            case .active: return tr("Aktywne", "Active")
+            case .done: return tr("Zakończone", "Done")
+            }
+        }
+    }
+
+    private var shown: [QueueItem] {
+        switch filter {
+        case .all: return model.items
+        case .active: return model.items.filter { $0.state != .done }
+        case .done: return model.items.filter { $0.state == .done }
+        }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
             header
             Divider().overlay(Color.rule)
+            if !model.items.isEmpty {
+                filterBar
+                Divider().overlay(Color.rule)
+            }
             if let e = model.serverError {
                 Text(e).foregroundColor(.bad).padding(12).frame(maxWidth: .infinity, alignment: .leading).background(Color.badSoft)
             }
             if model.items.isEmpty {
                 EmptyQueue(model: model, over: over)
             } else {
-                HStack(spacing: 0) {
-                    QueueList(model: model)
-                    Divider().overlay(Color.rule)
-                    if let i = model.selected { PackageCard(item: i, console: model.console).frame(width: 304) }
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(shown) { i in
+                            QueueRow(model: model, item: i, selected: i.id == model.selected?.id)
+                            if i.id != shown.last?.id { Divider().overlay(Color.rule) }
+                        }
+                    }
                 }
                 .overlay { if over { RoundedRectangle(cornerRadius: 12).strokeBorder(Color.act, lineWidth: 3).padding(6) } }
             }
@@ -55,17 +83,51 @@ struct MainView: View {
     }
 
     private var header: some View {
-        HStack(spacing: 14) {
-            HStack(spacing: 7) { Brand(size: 17); Text("PkgDrop").font(.system(size: 15, weight: .semibold)) }
+        HStack(spacing: 12) {
+            HStack(spacing: 9) { Brand(size: 26); Text("PkgDrop").font(.system(size: 16, weight: .bold)) }
+            Divider().frame(height: 22).overlay(Color.edge)
+            Button(tr("Dodaj", "Add")) { model.pickFiles() }.buttonStyle(Primary(height: 32))
+            Button(tr("Wklej link", "Paste link")) { pasting = true }.buttonStyle(Secondary())
+                .popover(isPresented: $pasting, arrowEdge: .bottom) { LinkForm(model: model) { pasting = false }.padding(20).frame(width: 440) }
             ConsoleMenu(model: model) { openWindow(id: "settings") }
             Spacer(minLength: 8)
-            if !model.items.isEmpty {
-                Button(tr("Wklej link", "Paste link")) { pasting = true }.buttonStyle(Secondary())
-                    .popover(isPresented: $pasting, arrowEdge: .bottom) { LinkForm(model: model) { pasting = false }.padding(20).frame(width: 440) }
-                Button(tr("Dodaj pliki", "Add files")) { model.pickFiles() }.buttonStyle(Primary())
+            Button { openWindow(id: "settings") } label: {
+                Image(systemName: "gearshape").font(.system(size: 16)).foregroundColor(.mute).frame(width: 36, height: 32)
+                    .background(RoundedRectangle(cornerRadius: 8).fill(Color.surface)).overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.edge)).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).help(tr("Ustawienia", "Settings")).accessibilityLabel(Text(tr("Ustawienia", "Settings")))
+        }
+        .padding(.leading, 88).padding(.trailing, 16).frame(height: 56).background(Color.bar)
+    }
+
+    private var filterBar: some View {
+        HStack(spacing: 10) {
+            HStack(spacing: 2) {
+                ForEach(Filt.allCases, id: \.self) { f in
+                    Button { filter = f } label: {
+                        Text(f.label).fontWeight(filter == f ? .semibold : .regular).foregroundColor(filter == f ? .ink : .mute)
+                            .padding(.horizontal, 11).padding(.vertical, 4)
+                            .background(RoundedRectangle(cornerRadius: 5).fill(filter == f ? Color.edge : .clear)).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(2).background(RoundedRectangle(cornerRadius: 7).fill(Color.fieldBack))
+            if model.items.contains(where: { $0.state == .done }) {
+                Button(tr("Usuń wysłane", "Clear sent")) { model.act { $0.clearFinished() } }.buttonStyle(Plain())
+            }
+            Spacer(minLength: 8)
+            if let a = model.active, a.speed > 1 {
+                HStack(spacing: 6) {
+                    Image(systemName: "arrow.down").font(.system(size: 10, weight: .bold)).foregroundColor(.link)
+                    Text(Texts.speed(a.speed) + " · " + tr("1 z \(model.items.count) w toku", "1 of \(model.items.count) active"))
+                }
+                .foregroundColor(.mute).monospacedDigit()
+            } else if model.waiting > 0 {
+                Text(tr("\(model.waiting) w kolejce", "\(model.waiting) queued")).foregroundColor(.mute)
             }
         }
-        .padding(.leading, 88).padding(.trailing, 16).frame(height: 60).background(Color.bar)
+        .padding(.horizontal, 14).frame(height: 38).background(Color.page)
     }
 }
 
