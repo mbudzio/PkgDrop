@@ -2,6 +2,15 @@
 
 A heading that ends in "(pre-release)" creates a pre-release on GitHub. Removing the marker turns it into a regular release.
 
+## 1.0.1
+
+Redesigned interface with a dark theme.
+
+- A new dark look across the whole app.
+- Larger logo on the left and a visible settings button in the toolbar.
+- Filters (All, Active, Done) and total speed moved to the top of the window.
+- One clear transfer list with tidier progress bars and buttons.
+
 ## 1.0
 
 A native Mac app that sends `.pkg` files to a PS4 over your local network, by drag and drop or from a link. For homebrew and copies of your own games.
@@ -12,6 +21,6 @@ A native Mac app that sends `.pkg` files to a PS4 over your local network, by dr
 - A package card with icon, title, version, size and required system version.
 - Console search and support for several consoles.
 - An optional phone page, protected with a PIN.
-- English and Polish, light and dark, following your system.
+- English and Polish.
 
 Requires macOS 13 or newer (Apple Silicon or Intel). The app isn't signed with a paid Apple certificate: after opening it once, go to System Settings, Privacy & Security, and choose Open Anyway.
