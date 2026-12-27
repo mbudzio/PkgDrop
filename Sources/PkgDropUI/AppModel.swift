@@ -1,0 +1,243 @@
+import AppKit
+import PkgDropCore
+import SwiftUI
+import UserNotifications
+
+struct Settings: Codable, Equatable {
+    var language = Language.system
+    var consoles: [Console] = []
+    var selected: UUID?
+    var ready = false
+    var phone = false
+    var pin = ""
+    var tokens: [String] = []
+    var notifyDone = true
+    var notifyError = true
+
+    init() {}
+
+    // Missing fields get defaults, so a newer version can read an older version's settings.
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        language = (try? c.decode(Language.self, forKey: .language)) ?? .system
+        consoles = (try? c.decode([Console].self, forKey: .consoles)) ?? []
+        selected = try? c.decode(UUID.self, forKey: .selected)
+        ready = (try? c.decode(Bool.self, forKey: .ready)) ?? false
+        phone = (try? c.decode(Bool.self, forKey: .phone)) ?? false
+        pin = (try? c.decode(String.self, forKey: .pin)) ?? ""
+        tokens = (try? c.decode([String].self, forKey: .tokens)) ?? []
+        notifyDone = (try? c.decode(Bool.self, forKey: .notifyDone)) ?? true
+        notifyError = (try? c.decode(Bool.self, forKey: .notifyError)) ?? true
+    }
+}
+
+@MainActor
+public final class AppModel: ObservableObject {
+    public static let shared: AppModel = {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("PkgDrop")
+        return AppModel(folder: base, live: true)
+    }()
+
+    @Published var settings = Settings() { didSet { if settings != oldValue { changed(from: oldValue) } } }
+    @Published var items: [QueueItem] = []
+    @Published var held = false
+    @Published var online = false
+    @Published var selection: String?
+    @Published var message: String?
+    @Published var serverError: String?
+    @Published var searching = false
+    @Published var found: [String]?
+
+    let queue: SendQueue
+    let remote: Remote
+    private let folder: URL
+    private let live: Bool
+    private var activity: NSObjectProtocol?
+    private var timer: Timer?
+    private var probing = false
+    private var lastProbe = Date.distantPast
+    private var file: URL { folder.appendingPathComponent("settings.json") }
+
+    init(folder: URL, live: Bool) {
+        self.folder = folder
+        self.live = live
+        queue = SendQueue(folder: folder.appendingPathComponent("Files"))
+        remote = Remote(queue: queue)
+        if let d = try? Data(contentsOf: file), let s = try? JSONDecoder().decode(Settings.self, from: d) { settings = s }
+        settings.language.activate()
+        guard live else { return }
+        Log.shared.open(FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0].appendingPathComponent("Logs/PkgDrop.log"))
+        Log.shared.add("PkgDrop \(AppModel.version)")
+        if settings.pin.isEmpty { settings.pin = Remote.newPIN() }
+        remote.onTokens = { t in DispatchQueue.main.async { [weak self] in self?.settings.tokens = t } }
+        queue.onFinish = { i in DispatchQueue.main.async { [weak self] in self?.notify(i) } }
+        do { try remote.start() } catch { serverError = (error as? Problem)?.text }
+        apply()
+        queue.start()
+        let t = Timer(timeInterval: 0.5, repeats: true) { _ in MainActor.assumeIsolated { [weak self] in self?.refresh() } }
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+        refresh()
+    }
+
+    static var version: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0" }
+
+    var console: Console? { settings.consoles.first { $0.id == settings.selected } ?? settings.consoles.first }
+    var active: QueueItem? { items.first { $0.state.isActive } }
+    var waiting: Int { items.filter { $0.state == .waiting }.count }
+    var selected: QueueItem? { items.first { $0.id == selection } ?? active ?? items.first { $0.state != .done } ?? items.last }
+    var busy: Bool { active != nil || (waiting > 0 && !held) }
+
+    private func apply() {
+        queue.use(console)
+        remote.update(access: .init(enabled: settings.phone, pin: settings.pin, tokens: settings.tokens))
+        remote.update(status: .init(console: console?.name ?? "", online: online))
+    }
+
+    private func changed(from old: Settings) {
+        if settings.language != old.language { settings.language.activate() }
+        apply()
+        if console?.ip != old.consoles.first(where: { $0.id == old.selected })?.ip { online = false; lastProbe = .distantPast }
+        guard live else { return }
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try JSONEncoder().encode(settings).write(to: file, options: .atomic)
+            // the file contains the PIN and signed-in phones
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        } catch { Log.shared.add("Settings: \(error.localizedDescription)") }
+    }
+
+    private func refresh() {
+        let new = queue.snapshot()
+        if new != items { items = new }
+        if held != queue.isHeld { held = queue.isHeld }
+        if busy, activity == nil {
+            activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled], reason: "Wysyłanie na PS4")
+        } else if !busy, let a = activity {
+            ProcessInfo.processInfo.endActivity(a)
+            activity = nil
+        }
+        if active?.state == .sending, active?.note == nil {
+            setOnline(true)
+        } else if !probing, Date().timeIntervalSince(lastProbe) > 10, let ip = console?.ip {
+            probing = true
+            DispatchQueue.global().async {
+                let ok = Net.isOpen(ip, PS4Client.defaultPort, timeout: 1.5)
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    self.probing = false
+                    self.lastProbe = Date()
+                    if self.console?.ip == ip { self.setOnline(ok) }
+                }
+            }
+        }
+    }
+
+    private func setOnline(_ on: Bool) {
+        guard on != online else { return }
+        online = on
+        remote.update(status: .init(console: console?.name ?? "", online: on))
+    }
+
+    // MARK: Polecenia
+
+    func add(_ urls: [URL]) {
+        let q = queue
+        DispatchQueue.global(qos: .userInitiated).async {
+            let bad = q.add(files: urls)
+            DispatchQueue.main.async { [weak self] in
+                self?.refresh()
+                if !bad.isEmpty { self?.message = bad.map(\.text).joined(separator: "\n") }
+            }
+        }
+    }
+
+    public func pickFiles() {
+        let p = NSOpenPanel()
+        p.allowsMultipleSelection = true
+        p.canChooseDirectories = true
+        p.prompt = tr("Dodaj", "Add")
+        p.message = tr("Wybierz pliki PKG albo folder z nimi.", "Choose PKG files or a folder that contains them.")
+        NSApp.activate(ignoringOtherApps: true)
+        if p.runModal() == .OK { add(p.urls) }
+    }
+
+    /// nil, gdy link jest poprawny.
+    func add(link: String) -> String? {
+        do { try queue.add(link: link); refresh(); return nil } catch { return (error as? Problem)?.text }
+    }
+
+    func act(_ f: (SendQueue) -> Void) { f(queue); refresh() }
+
+    func search() {
+        guard !searching else { return }
+        searching = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            let hits = Net.findConsoles(port: PS4Client.defaultPort)
+            DispatchQueue.main.async { [weak self] in self?.searching = false; self?.found = hits }
+        }
+    }
+
+    func save(_ c: Console, select: Bool) {
+        var s = settings
+        if let i = s.consoles.firstIndex(where: { $0.id == c.id || $0.ip == c.ip }) {
+            s.consoles[i].name = c.name; s.consoles[i].ip = c.ip; s.consoles[i].firmware = c.firmware
+            if select { s.selected = s.consoles[i].id }
+        } else {
+            s.consoles.append(c)
+            if select || s.consoles.count == 1 { s.selected = c.id }
+        }
+        settings = s
+    }
+
+    func removeConsole(_ id: UUID) {
+        var s = settings
+        s.consoles.removeAll { $0.id == id }
+        if s.selected == id { s.selected = s.consoles.first?.id }
+        settings = s
+    }
+
+    func newPIN() { settings.pin = Remote.newPIN(); settings.tokens = [] }
+
+    var phoneURL: String? {
+        guard remote.port > 0 else { return nil }
+        let ip = console.flatMap { Net.localIP(toward: $0.ip) }.flatMap { Net.isPrivate($0) ? $0 : nil } ?? Net.localAddresses().first
+        return ip.map { "http://\($0):\(remote.port)" }
+    }
+
+    // MARK: Powiadomienia i zamykanie
+
+    private var canNotify: Bool { live && Bundle.main.bundleIdentifier != nil }
+
+    func askForNotifications() {
+        guard canNotify else { return }
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
+    }
+
+    private func notify(_ i: QueueItem) {
+        guard canNotify, i.state == .done ? settings.notifyDone : settings.notifyError else { return }
+        let n = UNMutableNotificationContent()
+        n.title = i.title
+        n.body = i.state == .done ? tr("Wysłano. PS4 kończy instalację.", "Sent. The PS4 is finishing the installation.") : i.error?.text ?? ""
+        n.sound = .default
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: n, trigger: nil))
+    }
+
+    public func open(_ urls: [URL]) { add(urls.filter(\.isFileURL)) }
+
+    /// Asks only when quitting would interrupt a transfer.
+    public func confirmQuit() -> Bool {
+        refresh()
+        guard let a = active else { return true }
+        let q = NSAlert()
+        q.messageText = tr("Zakończyć PkgDrop?", "Quit PkgDrop?")
+        q.informativeText = tr("PS4 nadal pobiera „\(a.title)”. Po zamknięciu programu wysyłanie się przerwie.",
+                               "The PS4 is still downloading “\(a.title)”. Quitting stops the transfer.")
+        q.addButton(withTitle: tr("Wysyłaj dalej", "Keep sending"))
+        q.addButton(withTitle: tr("Zakończ", "Quit"))
+        NSApp.activate(ignoringOtherApps: true)
+        return q.runModal() == .alertSecondButtonReturn
+    }
+
+    public func shutdown() { queue.stop(); remote.stop() }
+}

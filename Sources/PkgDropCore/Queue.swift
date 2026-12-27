@@ -1,0 +1,562 @@
+import Foundation
+
+public struct Console: Codable, Equatable, Identifiable {
+    public var id: UUID
+    public var name: String
+    public var ip: String
+    /// The system version typed by the user, e.g. "9.00". May be empty.
+    public var firmware: String
+    public init(id: UUID = UUID(), name: String, ip: String, firmware: String = "") {
+        self.id = id; self.name = name; self.ip = ip; self.firmware = firmware
+    }
+}
+
+public enum ItemState: String {
+    case waiting, held, fetching, connecting, sending, paused, done, failed
+    public var isActive: Bool { [.fetching, .connecting, .sending, .paused].contains(self) }
+}
+
+public struct QueueItem: Identifiable, Equatable {
+    public var id = ""
+    public var file = ""
+    public var info = PkgInfo()
+    public var state = ItemState.waiting
+    public var size: Int64 = 0
+    public var bytes: Int64 = 0
+    /// Bytes per second. 0 when not yet known.
+    public var speed: Double = 0
+    public var error: Problem?
+    public var note: Problem?
+    public var isLink = false
+    public init() {}
+
+    public var title: String { info.title.isEmpty ? file : info.title }
+    public var fraction: Double { size > 0 ? min(1, Double(bytes) / Double(size)) : 0 }
+    public var secondsLeft: Double? { speed > 1 && size > bytes ? Double(size - bytes) / speed : nil }
+}
+
+/// Merged byte ranges of the file that the console has already downloaded.
+struct Coverage {
+    private(set) var parts: [(Int64, Int64)] = []
+    var total: Int64 { parts.reduce(0) { $0 + $1.1 - $1.0 } }
+
+    mutating func add(_ from: Int64, _ to: Int64) {
+        guard to > from else { return }
+        var a = from, b = to
+        var out: [(Int64, Int64)] = []
+        for p in parts {
+            if p.1 < a || p.0 > b { out.append(p) } else { a = min(a, p.0); b = max(b, p.1) }
+        }
+        out.append((a, b))
+        parts = out.sorted { $0.0 < $1.0 }
+    }
+}
+
+/// Queue: one package at a time, the next only after the PS4 has downloaded the previous one.
+public final class SendQueue: @unchecked Sendable {
+    final class Item {
+        var view = QueueItem()
+        var path: URL?
+        var source: URL?
+        var own = false
+        var force = false
+        var wantPause = false
+        var cancelled = false
+        var coverage = Coverage()
+        var confirmed: Int64 = 0
+        var noteUntil = Date.distantPast
+        var samples: [(Double, Int64)] = []
+    }
+
+    public let folder: URL
+    /// Port of the file server on the Mac.
+    public var serverPort: UInt16 = 0
+    public var onFinish: ((QueueItem) -> Void)?
+    var ps4Port = PS4Client.defaultPort
+    var tick = 2.0, retryDelay = 5.0, silence = 30.0, stalled = 1800.0, keepOwn = 120.0
+
+    private let lock = NSCondition()
+    private var items: [Item] = []
+    private var console: Console?
+    private var hold = false
+    private var stopped = false
+
+    public init(folder: URL) {
+        self.folder = folder
+        let fm = FileManager.default
+        try? fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        for f in (try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [] {
+            if f.pathExtension.lowercased() == "pkg", let it = try? make(file: f, own: true) {
+                it.view.state = .failed
+                it.view.error = Problem("Wysyłanie przerwano, bo program został zamknięty.", "Sending stopped because the app was closed.")
+                items.append(it)
+            } else if f.pathExtension == "part" { try? fm.removeItem(at: f) }
+        }
+    }
+
+    public func start() {
+        let t = Thread { [weak self] in self?.work() }
+        t.name = "queue"
+        t.qualityOfService = .userInitiated
+        t.start()
+    }
+
+    /// Stops the queue and deletes copies the PS4 has already downloaded.
+    public func stop() {
+        sync {
+            stopped = true
+            for it in items where it.own && it.view.state == .done { if let p = it.path { try? FileManager.default.removeItem(at: p) } }
+            lock.broadcast()
+        }
+    }
+
+    @discardableResult
+    private func sync<T>(_ f: () throws -> T) rethrows -> T {
+        lock.lock(); defer { lock.unlock() }
+        return try f()
+    }
+
+    // MARK: Odczyt
+
+    public var isHeld: Bool { sync { hold } }
+
+    public func snapshot() -> [QueueItem] {
+        sync { items.map { it in var v = it.view; v.bytes = SendQueue.bytes(it); return v } }
+    }
+
+    private static func bytes(_ it: Item) -> Int64 {
+        guard [.sending, .paused].contains(it.view.state) else { return it.view.bytes }
+        let b = max(it.confirmed, it.view.bytes, it.path == nil ? 0 : it.coverage.total)
+        return it.view.size > 0 ? min(b, it.view.size) : b
+    }
+
+    /// The file served to the console.
+    func file(_ id: String) -> URL? { sync { items.first { $0.view.id == id }?.path } }
+
+    /// Records what the console has downloaded. false stops the transfer.
+    func served(_ id: String, _ from: Int64, _ count: Int64) -> Bool {
+        sync {
+            guard let it = items.first(where: { $0.view.id == id }), !it.cancelled else { return false }
+            it.coverage.add(from, from + count)
+            return true
+        }
+    }
+
+    // MARK: Polecenia
+
+    public func use(_ c: Console?) { sync { console = c; lock.broadcast() } }
+
+    public func holdAll(_ on: Bool) {
+        sync {
+            hold = on
+            for it in items where it.view.state.isActive { it.wantPause = on }
+            lock.broadcast()
+        }
+    }
+
+    /// Adds files and folders. Returns descriptions of the ones that can't be sent.
+    @discardableResult
+    public func add(files: [URL], own: Bool = false) -> [Problem] {
+        var bad: [Problem] = [], good: [Item] = []
+        for f in files.flatMap(SendQueue.expand) {
+            do { good.append(try make(file: f, own: own)) } catch let p as Problem {
+                bad.append(Problem("\(f.lastPathComponent): \(p.pl)", "\(f.lastPathComponent): \(p.en)"))
+            } catch { bad.append(PkgReader.notPackage) }
+        }
+        if good.isEmpty && bad.isEmpty { bad.append(Problem("Nie ma tu plików PKG.", "There are no PKG files here.")) }
+        // game, then update, then add-ons
+        let sorted = good.enumerated().sorted { ($0.element.view.info.kind.rawValue, $0.offset) < ($1.element.view.info.kind.rawValue, $1.offset) }.map(\.element)
+        sync { items += sorted; lock.broadcast() }
+        sorted.forEach { log("Added: \($0.view.file), \($0.view.size) B") }
+        return bad
+    }
+
+    static func expand(_ u: URL) -> [URL] {
+        var dir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: u.path, isDirectory: &dir), dir.boolValue else { return [u] }
+        let all = FileManager.default.enumerator(at: u, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)?.allObjects as? [URL] ?? []
+        return all.filter { $0.pathExtension.lowercased() == "pkg" }.sorted { $0.path < $1.path }
+    }
+
+    private func make(file f: URL, own: Bool) throws -> Item {
+        if f.lastPathComponent.hasPrefix("._") {
+            throw Problem("To plik pomocniczy macOS, a nie pakiet.", "This is a macOS helper file, not a package.")
+        }
+        let info = try PkgReader.read(file: f)
+        let it = Item()
+        it.view.id = SendQueue.newID()
+        it.view.file = f.lastPathComponent
+        it.view.info = info
+        it.view.size = SendQueue.size(f)
+        it.path = f
+        it.own = own
+        return it
+    }
+
+    static func newID() -> String { (0..<8).map { _ in String(format: "%02x", UInt8.random(in: 0...255)) }.joined() }
+    static func size(_ f: URL) -> Int64 { ((try? FileManager.default.attributesOfItem(atPath: f.path)[.size]) as? NSNumber)?.int64Value ?? 0 }
+
+    public func add(link: String) throws {
+        let u = try Links.parse(link)
+        let it = Item()
+        it.view.id = SendQueue.newID()
+        it.view.file = Links.name(u)
+        it.view.isLink = true
+        it.source = u
+        sync { items.append(it); lock.broadcast() }
+        log("Added link: \(u.host ?? "")/…/\(Links.name(u))")
+    }
+
+    private func change(_ id: String, _ f: (Item) -> Void) {
+        sync { if let it = items.first(where: { $0.view.id == id }) { f(it); lock.broadcast() } }
+    }
+
+    public func pause(_ id: String) { change(id) { if $0.view.state.isActive { $0.wantPause = true } } }
+    public func resume(_ id: String) { change(id) { $0.wantPause = false; self.hold = false } }
+
+    public func retry(_ id: String, link: String? = nil) throws {
+        let u = try link.map(Links.parse)
+        change(id) {
+            guard [.failed, .done, .held].contains($0.view.state) else { return }
+            if let u, $0.view.isLink { $0.source = u; $0.view.file = Links.name(u); $0.view.info = PkgInfo(); $0.view.size = 0 }
+            SendQueue.reset($0)
+        }
+    }
+
+    public func link(_ id: String) -> String? { sync { items.first { $0.view.id == id }?.source?.absoluteString } }
+
+    /// Sends despite the warning.
+    public func sendAnyway(_ id: String) { change(id) { if $0.view.state == .held { $0.force = true; SendQueue.reset($0) } } }
+
+    private static func reset(_ it: Item) {
+        it.view.state = .waiting
+        it.view.error = nil; it.view.note = nil; it.view.bytes = 0; it.view.speed = 0
+        it.confirmed = 0; it.coverage = Coverage(); it.samples = []; it.wantPause = false
+    }
+
+    /// Moves the package to the front of the queue.
+    public func moveUp(_ id: String) {
+        sync {
+            guard let i = items.firstIndex(where: { $0.view.id == id }), items[i].view.state == .waiting,
+                  let j = items.firstIndex(where: { $0.view.state == .waiting }), j < i else { return }
+            items.insert(items.remove(at: i), at: j)
+        }
+    }
+
+    /// Removes from the list. Also stops a download in progress on the PS4.
+    public func remove(_ id: String) {
+        sync {
+            guard let i = items.firstIndex(where: { $0.view.id == id }) else { return }
+            let it = items.remove(at: i)
+            it.cancelled = true
+            if it.own, let p = it.path { try? FileManager.default.removeItem(at: p) }
+            lock.broadcast()
+        }
+    }
+
+    public func clearFinished() {
+        for v in snapshot() where v.state == .done { remove(v.id) }
+    }
+
+    // MARK: Praca
+
+    private struct Cancelled: Error {}
+
+    private func work() {
+        while true {
+            lock.lock()
+            var next: Item?
+            while !stopped {
+                if !hold, let it = items.first(where: { $0.view.state == .waiting }) { next = it; break }
+                lock.wait()
+            }
+            guard !stopped, let it = next, let c = console else {
+                if stopped { lock.unlock(); return }
+                next?.view.note = Problem("Najpierw dodaj konsolę.", "Add a console first.")
+                lock.wait(until: Date().addingTimeInterval(retryDelay))
+                lock.unlock()
+                continue
+            }
+            it.view.state = .connecting
+            lock.unlock()
+            autoreleasepool { process(it, c) }
+        }
+    }
+
+    private func process(_ it: Item, _ c: Console) {
+        do {
+            if it.path == nil { try prepare(it) }
+            guard approve(it, c) else { return }
+            try send(it, c)
+            sync { it.view.state = .done; it.view.bytes = it.view.size; it.view.speed = 0; it.view.note = nil }
+            log("Downloaded by the PS4: \(it.view.file)")
+            finished(it)
+        } catch is Cancelled {
+            log("Cancelled: \(it.view.file)")
+        } catch let p as Problem where p == PS4Client.offline {
+            sync {
+                SendQueue.reset(it)
+                it.view.note = Problem("Czeka na PS4. Otwórz na niej Remote Package Installer.", "Waiting for the PS4. Open Remote Package Installer on it.")
+                if !it.cancelled { lock.wait(until: Date().addingTimeInterval(retryDelay)) }
+            }
+        } catch {
+            let p = error as? Problem ?? Problem("Nieoczekiwany błąd: \(error.localizedDescription)", "Unexpected error: \(error.localizedDescription)")
+            sync { it.view.state = .failed; it.view.error = p; it.view.note = nil; it.view.speed = 0 }
+            log("Error: \(it.view.file): \(p.pl)")
+            finished(it)
+        }
+    }
+
+    private func finished(_ it: Item) {
+        let v = sync { it.view }
+        if sync({ !it.cancelled }) { onFinish?(v) }
+        guard it.own, v.state == .done else { return }
+        DispatchQueue.global().asyncAfter(deadline: .now() + keepOwn) { [weak self] in
+            guard let self else { return }
+            self.sync { if it.view.state == .done, let p = it.path { try? FileManager.default.removeItem(at: p); it.path = nil } }
+        }
+    }
+
+    /// Checks the system version and completeness. false when the user must be asked.
+    private func approve(_ it: Item, _ c: Console) -> Bool {
+        sync {
+            guard !it.force else { return true }
+            let i = it.view.info
+            if Firmware.tooOld(console: c.firmware, needs: i.firmware) {
+                it.view.error = Problem("Wymaga systemu \(i.firmware), a ta konsola ma \(c.firmware). Może się nie uruchomić.",
+                                        "Needs system \(i.firmware), but this console has \(c.firmware). It may not run.")
+            } else if it.path != nil, i.declaredSize > it.view.size {
+                it.view.error = Problem("Plik jest prawdopodobnie niepełny: ma mniej danych, niż podaje jego nagłówek.",
+                                        "The file is probably incomplete: it has less data than its header states.")
+            } else { return true }
+            it.view.state = .held
+            it.view.note = nil
+            return false
+        }
+    }
+
+    private func checkCancel(_ it: Item) throws { if sync({ it.cancelled || stopped }) { throw Cancelled() } }
+
+    /// Link: odczytuje dane pakietu albo od razu pobiera plik na Maca.
+    private func prepare(_ it: Item) throws {
+        guard let u = sync({ it.source }) else { throw Problem("Plik już nie istnieje. Dodaj go ponownie.", "The file no longer exists. Add it again.") }
+        if Links.isGitHub(u) { return try fetch(it) }
+        guard let head = Web.piece(u, 0, 0x1000) else { return }
+        try SendQueue.checkStart(head)
+        if let info = try? PkgReader.read({ off, n in off == 0 && n <= head.count ? Data(head.prefix(n)) : Web.piece(u, off, n) }) {
+            sync { it.view.info = info; it.view.size = info.declaredSize }
+        }
+        try checkCancel(it)
+    }
+
+    static func checkStart(_ d: Data) throws {
+        if d.prefix(4) == PkgReader.magic { return }
+        if d.prefix(2) == Data("PK".utf8) {
+            throw Problem("To archiwum ZIP. Pobierz je na Maca, rozpakuj i dodaj plik .pkg ze środka.", "This is a ZIP archive. Download it to the Mac, unpack it, and add the .pkg file inside.")
+        }
+        throw Problem("Ten link prowadzi do strony, a nie do pliku PKG. Skopiuj link samego pliku.", "This link leads to a web page, not a PKG file. Copy the link to the file itself.")
+    }
+
+    /// The Mac downloads the file so it can serve it to the console over http.
+    private func fetch(_ it: Item) throws {
+        guard let source = sync({ it.source }) else { throw PkgReader.notPackage }
+        sync { it.view.state = .fetching; it.view.bytes = 0; it.samples = [] }
+        let u = try Links.resolve(source)
+        sync { it.view.file = Links.name(u) }
+        log("The Mac is downloading: \(it.view.file)")
+        let fm = FileManager.default
+        let part = folder.appendingPathComponent(SendQueue.newID() + ".part")
+        fm.createFile(atPath: part.path, contents: nil)
+        guard let h = try? FileHandle(forWritingTo: part) else {
+            throw Problem("Nie można zapisać pliku na Macu.", "The file can't be saved on the Mac.")
+        }
+        defer { try? h.close(); try? fm.removeItem(at: part) }
+        var done: Int64 = 0, total: Int64 = 0, fails = 0
+        while true {
+            var stop: Error?
+            let before = done
+            let o = Web.get(u, headers: done > 0 ? ["Range": "bytes=\(done)-"] : [:], head: { r in
+                guard (200..<300).contains(r.statusCode) else { return false }
+                if done > 0, r.statusCode != 206 { done = 0; try? h.truncate(atOffset: 0) }
+                let left = max(0, r.expectedContentLength)
+                total = left > 0 ? done + left : 0
+                self.sync { it.view.size = total }
+                let free = (try? self.folder.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?.volumeAvailableCapacityForImportantUsage ?? .max
+                if free < left + 500_000_000 { stop = Problem("Za mało miejsca na dysku Maca.", "The Mac doesn't have enough disk space."); return false }
+                return true
+            }, data: { d in
+                do {
+                    if done == 0, d.count >= 4 { try SendQueue.checkStart(d) }
+                    try h.write(contentsOf: d)
+                } catch { stop = error; return false }
+                done += Int64(d.count)
+                return self.sync {
+                    it.view.bytes = done
+                    self.measure(it, done)
+                    return !it.cancelled && !it.wantPause && !self.stopped
+                }
+            })
+            try checkCancel(it)
+            if let e = stop {
+                throw e is Problem ? e : Problem("Nie można zapisać pliku na Macu: \(e.localizedDescription)", "The file can't be saved on the Mac: \(e.localizedDescription)")
+            }
+            if o.error == nil, (200..<300).contains(o.status), done > 0, total == 0 || done >= total { break }
+            if sync({ it.wantPause }) {
+                try sync {
+                    it.view.state = .paused; it.view.speed = 0
+                    while it.wantPause && !it.cancelled && !stopped { lock.wait() }
+                    if it.cancelled || stopped { throw Cancelled() }
+                    it.view.state = .fetching; it.samples = []
+                }
+                continue
+            }
+            if o.status != 0 && o.status != 206 && o.status != 200 { try Web.check(o) }
+            fails = done > before ? 1 : fails + 1
+            if fails > 3 {
+                if done == 0 { try Web.check(o) }
+                throw Problem("Pobieranie z internetu zostało przerwane. Spróbuj ponownie.", "The download from the internet was interrupted. Try again.")
+            }
+            sync { _ = lock.wait(until: Date().addingTimeInterval(Double(fails) * tick)) }
+        }
+        try h.synchronize()
+        let info = try PkgReader.read(file: part)
+        let target = freeName(it.view.file)
+        try fm.moveItem(at: part, to: target)
+        let gone: Bool = sync {
+            if it.cancelled { return true }
+            it.path = target; it.own = true
+            it.view.info = info; it.view.size = done; it.view.bytes = 0; it.view.speed = 0; it.samples = []
+            it.view.state = .connecting
+            return false
+        }
+        if gone { try? fm.removeItem(at: target); throw Cancelled() }
+    }
+
+    /// A free name in the copies folder.
+    func freeName(_ name: String) -> URL {
+        var n = String(name.map { "/\\:".contains($0) || $0.isNewline ? "_" : $0 }.suffix(180))
+        while n.hasPrefix(".") { n.removeFirst() }
+        if n.lowercased().hasSuffix(".pkg") { n = String(n.dropLast(4)) }
+        if n.isEmpty { n = "plik" }
+        var u = folder.appendingPathComponent(n + ".pkg"), k = 2
+        while FileManager.default.fileExists(atPath: u.path) { u = folder.appendingPathComponent("\(n) (\(k)).pkg"); k += 1 }
+        return u
+    }
+
+    private func measure(_ it: Item, _ bytes: Int64) {
+        let now = ProcessInfo.processInfo.systemUptime
+        if let l = it.samples.last, now - l.0 < 0.4 { return }
+        it.samples.append((now, bytes))
+        while it.samples.count > 2, now - it.samples[0].0 > 8 { it.samples.removeFirst() }
+        let a = it.samples[0]
+        it.view.speed = now - a.0 >= 1 ? max(0, Double(bytes - a.1) / (now - a.0)) : it.view.speed
+    }
+
+    private func send(_ it: Item, _ c: Console) throws {
+        try checkCancel(it)
+        let ps4 = PS4Client(ip: c.ip, port: ps4Port)
+        let path = sync { it.path }, source = sync { it.source }
+        let url: String
+        if let path {
+            guard FileManager.default.isReadableFile(atPath: path.path) else {
+                throw Problem("Nie można odczytać pliku. Mógł zostać przeniesiony albo jego dysk odłączono.", "The file can't be read. It may have been moved, or its disk disconnected.")
+            }
+            guard let me = Net.localIP(toward: c.ip) else { throw Problem("Mac nie jest połączony z siecią.", "The Mac isn't connected to a network.") }
+            url = "http://\(me):\(serverPort)/pkg/\(it.view.id).pkg"
+        } else {
+            // the installer on the console requires http
+            url = source!.absoluteString.replacingOccurrences(of: "^https://", with: "http://", options: [.regularExpression, .caseInsensitive])
+        }
+        sync { it.view.state = .connecting; it.view.note = nil }
+        var r = try ps4.install(url)
+        if r.code == PS4Client.duplicate, try ps4.clearDuplicate(contentID: it.view.info.contentID) { r = try ps4.install(url) }
+        guard r.ok else {
+            if path == nil, r.code == nil {
+                // the console can't download from this address, so the Mac does it
+                try checkCancel(it)
+                try fetch(it)
+                guard approve(it, c) else { throw Cancelled() }
+                return try send(it, c)
+            }
+            throw PS4Client.explain(r, link: path == nil)
+        }
+        guard let task = r.int("task_id"), task >= 0 else { throw PS4Client.alreadyInstalled }
+        log("The PS4 accepted task \(task): \(it.view.file)")
+        sync {
+            it.view.state = .sending
+            if it.view.info.title.isEmpty, let t = r.json["title"] as? String { it.view.info.title = t }
+        }
+        try watch(it, ps4, task, link: path == nil)
+    }
+
+    private func watch(_ it: Item, _ ps4: PS4Client, _ task: Int64, link: Bool) throws {
+        var paused = false, last: Int64 = -1, moved = Date(), unknown = 0, cmdTries = 0
+        while true {
+            let (cancel, want) = sync { () -> (Bool, Bool) in
+                if !it.cancelled && !stopped && it.wantPause == paused { lock.wait(until: Date().addingTimeInterval(tick)) }
+                return (it.cancelled, it.wantPause)
+            }
+            if cancel { ps4.drop(task); throw Cancelled() }
+            if sync({ stopped }) { throw Cancelled() }
+            if want != paused {
+                // The console sometimes ignores the first pause right after a resume, so keep retrying instead of giving up.
+                let ok = want ? ps4.pause(task) : ps4.resume(task)
+                if ok {
+                    sync {
+                        paused = want
+                        it.view.state = want ? .paused : .sending
+                        it.view.speed = 0; it.samples = []; it.view.note = nil
+                    }
+                    cmdTries = 0
+                } else {
+                    cmdTries += 1
+                    sync {
+                        if cmdTries >= 4 {
+                            it.noteUntil = Date().addingTimeInterval(6)
+                            it.view.note = Problem("PS4 nie odpowiada na polecenie. Sprawdź, czy Remote PKG Installer jest nadal otwarty na jej ekranie.",
+                                                   "The PS4 isn't responding to the command. Check that Remote PKG Installer is still open on its screen.")
+                        }
+                        _ = lock.wait(until: Date().addingTimeInterval(min(Double(cmdTries), 3) * tick))
+                    }
+                }
+                moved = Date()
+                continue
+            }
+            var p: PS4Client.Progress?, online = true
+            do { p = try ps4.progress(task) } catch { online = false }
+            if let p {
+                unknown = 0
+                if p.error != 0, !paused {
+                    ps4.drop(task)
+                    throw PS4Client.stopped(p.error, link: link)
+                }
+                if p.total > 0 {
+                    sync { it.confirmed = max(it.confirmed, p.done); if link || it.view.size == 0 { it.view.size = p.total } }
+                    if p.done >= p.total { return }
+                }
+            } else if online { unknown += 1 }
+            let (now, full) = sync { () -> (Int64, Bool) in
+                let b = SendQueue.bytes(it)
+                if !paused { measure(it, b) }
+                return (b, !link && it.view.size > 0 && it.coverage.total >= it.view.size)
+            }
+            if now != last || paused { last = now; moved = Date() }
+            if p == nil, full { return }
+            let still = Date().timeIntervalSince(moved)
+            if unknown > 3, still > silence {
+                if it.view.size > 0, Double(now) >= Double(it.view.size) * 0.99 { return }
+                throw Problem("PS4 nie ma już tego zadania. Mogło zostać usunięte na konsoli.", "The PS4 no longer has this task. It may have been deleted on the console.")
+            }
+            if still > stalled { throw Problem("PS4 od dawna niczego nie pobiera. Spróbuj ponownie.", "The PS4 hasn't downloaded anything for a long time. Try again.") }
+            sync {
+                if Date() < it.noteUntil { return }
+                if !online {
+                    it.view.note = Problem("Instalator na PS4 nie odpowiada. Pobieranie może trwać dalej w tle.", "The installer on the PS4 isn't responding. The download may continue in the background.")
+                } else if still > 10 * tick {
+                    it.view.speed = 0
+                    it.view.note = Problem("PS4 teraz niczego nie pobiera. Sprawdź jej powiadomienia.", "The PS4 isn't downloading right now. Check its notifications.")
+                } else { it.view.note = nil }
+            }
+        }
+    }
+}

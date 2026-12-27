@@ -1,0 +1,280 @@
+import XCTest
+@testable import PkgDropCore
+
+final class CoreTests: XCTestCase {
+    var dir: URL!
+    var ps4: FakePS4!
+    var queue: SendQueue!
+    var remote: Remote!
+
+    override func setUpWithError() throws {
+        dir = FileManager.default.temporaryDirectory.appendingPathComponent("pkgdrop-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        ps4 = try FakePS4()
+        queue = SendQueue(folder: dir.appendingPathComponent("kopie"))
+        queue.ps4Port = ps4.server.port
+        queue.tick = 0.05; queue.retryDelay = 0.2; queue.silence = 0.5; queue.keepOwn = 0.1
+        remote = Remote(queue: queue)
+        try remote.start(ports: [0])
+        queue.use(Console(name: "Test", ip: "127.0.0.1", firmware: "9.00"))
+        queue.start()
+    }
+
+    override func tearDown() {
+        queue.stop(); remote.stop(); ps4.server.stop()
+        try? FileManager.default.removeItem(at: dir)
+    }
+
+    func file(_ name: String, _ d: Data) throws -> URL {
+        let u = dir.appendingPathComponent(name)
+        try d.write(to: u)
+        return u
+    }
+
+    @discardableResult
+    func wait(_ s: ItemState, _ i: Int = 0, _ seconds: Double = 15, line: UInt = #line) -> QueueItem {
+        let end = Date().addingTimeInterval(seconds)
+        while Date() < end {
+            let all = queue.snapshot()
+            if all.count > i, all[i].state == s { return all[i] }
+            usleep(10_000)
+        }
+        XCTFail("Brak stanu \(s): \(queue.snapshot().map { "\($0.state) \($0.error?.pl ?? "") \($0.note?.pl ?? "")" })", line: line)
+        return queue.snapshot().first ?? QueueItem()
+    }
+
+    func testReadsPackage() throws {
+        let i = try PkgReader.read(file: file("a.pkg", TestPkg.make()))
+        XCTAssertEqual(i.title, "Górski Szlak")
+        XCTAssertEqual(i.titleID, "ABCD12345")
+        XCTAssertEqual(i.version, "1.02")
+        XCTAssertEqual(i.firmware, "5.05")
+        XCTAssertEqual(i.kind, .game)
+        XCTAssertEqual(i.contentID, "XX0000-ABCD12345_00-0000000000000000")
+        XCTAssertEqual(i.declaredSize, 300_000)
+        XCTAssertNotNil(i.icon)
+        XCTAssertThrowsError(try PkgReader.read(file: file("b.pkg", Data("<html>".utf8))))
+    }
+
+    func testDamagedPackagesDontCrash() throws {
+        let good = TestPkg.make(size: 0x2000)
+        for k in 0..<3000 {
+            var d = good
+            for _ in 0..<8 { d[Int.random(in: 4..<d.count)] = UInt8.random(in: 0...255) }
+            if k % 3 == 0 { d = d.prefix(Int.random(in: 0..<d.count)) }
+            _ = try? PkgReader.read { a, n in a >= 0 && a < Int64(d.count) ? Data(d.dropFirst(Int(a)).prefix(n)) : nil }
+        }
+    }
+
+    func testFirmware() {
+        XCTAssertTrue(Firmware.tooOld(console: "9.00", needs: "11.00"))
+        XCTAssertFalse(Firmware.tooOld(console: "11.00", needs: "9.00"))
+        XCTAssertFalse(Firmware.tooOld(console: "9.00", needs: "9.00"))
+        XCTAssertFalse(Firmware.tooOld(console: "", needs: "11.00"))
+        XCTAssertNil(Firmware.number("abc"))
+    }
+
+    func testSendsWholeFileUnchanged() throws {
+        let d = TestPkg.make(size: 900_001)
+        XCTAssertEqual(queue.add(files: [try file("gra ze spacją.pkg", d)]), [])
+        XCTAssertEqual(wait(.done).fraction, 1)
+        XCTAssertEqual(ps4.with { ps4.tasks.values.first?.data }, d)
+    }
+
+    func testQueueSendsOneAtATimeInOrder() throws {
+        ps4.delay = 0.02
+        let a = try file("1 dodatek.pkg", TestPkg.make(title: "DLC", cat: "ac"))
+        let b = try file("2 latka.pkg", TestPkg.make(title: "Patch", cat: "gp"))
+        let c = try file("3 gra.pkg", TestPkg.make(title: "Gra"))
+        queue.add(files: [a, b, c])
+        XCTAssertEqual(queue.snapshot().map(\.title), ["Gra", "Patch", "DLC"])
+        wait(.done, 2)
+        XCTAssertEqual(ps4.with { ps4.maxActive }, 1)
+        XCTAssertEqual(ps4.with { ps4.tasks.count }, 3)
+    }
+
+    func testPauseResumeCancel() throws {
+        ps4.delay = 0.05
+        queue.add(files: [try file("a.pkg", TestPkg.make(size: 2_000_000))])
+        let id = wait(.sending).id
+        queue.pause(id)
+        wait(.paused)
+        usleep(200_000)
+        let n = queue.snapshot()[0].bytes
+        usleep(400_000)
+        XCTAssertEqual(queue.snapshot()[0].bytes, n)
+        queue.resume(id)
+        wait(.sending)
+        queue.remove(id)
+        XCTAssertTrue(queue.snapshot().isEmpty)
+        let end = Date().addingTimeInterval(5)
+        while Date() < end, !ps4.with({ ps4.tasks.isEmpty }) { usleep(20_000) }
+        XCTAssertTrue(ps4.with { ps4.tasks.isEmpty })
+        XCTAssertTrue(ps4.with { ps4.calls.contains("stop_task") })
+    }
+
+    func testDuplicateIsClearedAndSentAgain() throws {
+        ps4.duplicateOnce = true
+        queue.add(files: [try file("a.pkg", TestPkg.make())])
+        wait(.done)
+        XCTAssertTrue(ps4.with { ps4.calls.contains("unregister_task") })
+        XCTAssertEqual(ps4.with { ps4.calls.filter { $0 == "install" }.count }, 2)
+    }
+
+    func testErrorsAreExplained() throws {
+        ps4.installReply = "{ \"status\": \"fail\", \"error_code\": 0x80990085 }"
+        queue.add(files: [try file("a.pkg", TestPkg.make())])
+        XCTAssertEqual(wait(.failed).error?.pl, "Na PS4 brakuje miejsca.")
+        ps4.with { ps4.installReply = nil }
+        try queue.retry(queue.snapshot()[0].id)
+        wait(.done)
+    }
+
+    func testNewerFirmwareAsksFirst() throws {
+        queue.add(files: [try file("a.pkg", TestPkg.make(system: 0x11000000))])
+        let i = wait(.held)
+        XCTAssertTrue(i.error!.pl.contains("11.00"))
+        XCTAssertFalse(ps4.with { ps4.calls.contains("install") })
+        queue.sendAnyway(i.id)
+        wait(.done)
+    }
+
+    func testIncompleteFileAsksFirst() throws {
+        queue.add(files: [try file("a.pkg", TestPkg.make(declared: 5_000_000))])
+        wait(.held)
+    }
+
+    func testWaitsForConsoleAndThenSends() throws {
+        let port = ps4.server.port
+        ps4.server.stop()
+        usleep(200_000)
+        queue.add(files: [try file("a.pkg", TestPkg.make())])
+        usleep(600_000)
+        XCTAssertEqual(queue.snapshot()[0].state == .failed, false)
+        let again = try FakePS4()
+        queue.ps4Port = again.server.port
+        XCTAssertNotEqual(port, 0)
+        wait(.done)
+        ps4 = again
+    }
+
+    func testInstallerInBackgroundStillFinishes() throws {
+        ps4.muteProgress = true
+        queue.add(files: [try file("a.pkg", TestPkg.make(size: 1_000_000))])
+        wait(.done, 0, 30)
+    }
+
+    func testMacHelperFilesAreRejected() throws {
+        XCTAssertEqual(queue.add(files: [try file("._a.pkg", TestPkg.make())]).count, 1)
+        XCTAssertTrue(queue.snapshot().isEmpty)
+    }
+
+    func testLinkFallsBackToMac() throws {
+        // PS4 odrzuca link, więc Mac pobiera plik i podaje go sam
+        let d = TestPkg.make(size: 700_000)
+        let web = HTTPServer { q, c in
+            let u = self.dir.appendingPathComponent("web.pkg")
+            if q.headers["user-agent"]?.hasPrefix("PkgDrop") == true, q.headers["range"] == nil || q.headers["range"] == "bytes=0-4095" { FileSender.send(u, q, c) { _, _ in true } } else { c.send(404) }
+        }
+        _ = try file("web.pkg", d)
+        try web.start(ports: [0])
+        defer { web.stop() }
+        try queue.add(link: "http://127.0.0.1:\(web.port)/plik%20testowy.pkg")
+        wait(.done, 0, 20)
+        XCTAssertEqual(ps4.with { ps4.tasks.values.first?.data }, d)
+        usleep(500_000)
+        let left = try FileManager.default.contentsOfDirectory(atPath: queue.folder.path)
+        XCTAssertEqual(left, [], "Kopia powinna zniknąć po wysłaniu")
+    }
+
+    func testLinkToPageAndZip() throws {
+        let web = HTTPServer { q, c in c.keepAlive = false; c.send(200, q.path == "/a" ? Data("<html>".utf8) : Data("PK\u{3}\u{4}xxxx".utf8)) }
+        try web.start(ports: [0])
+        defer { web.stop() }
+        try queue.add(link: "http://127.0.0.1:\(web.port)/a")
+        XCTAssertTrue(wait(.failed).error!.pl.contains("strony"))
+        try queue.add(link: "http://127.0.0.1:\(web.port)/b")
+        XCTAssertTrue(wait(.failed, 1).error!.pl.contains("ZIP"))
+        XCTAssertThrowsError(try queue.add(link: "ftp://x/y"))
+        XCTAssertThrowsError(try queue.add(link: "abc"))
+    }
+
+    func testGitHubLinks() throws {
+        XCTAssertEqual(try Links.github(URL(string: "https://github.com/a/b/blob/main/x/y.pkg")!), .file(URL(string: "https://github.com/a/b/raw/main/x/y.pkg")!))
+        XCTAssertEqual(try Links.github(URL(string: "https://github.com/a/b")!), .releases("https://api.github.com/repos/a/b/releases?per_page=10"))
+        XCTAssertEqual(try Links.github(URL(string: "https://github.com/a/b/releases/tag/v1")!), .releases("https://api.github.com/repos/a/b/releases/tags/v1"))
+        XCTAssertThrowsError(try Links.github(URL(string: "https://github.com/a")!))
+        let one = #"[{"assets":[{"name":"a.zip","browser_download_url":"https://x/a.zip"},{"name":"A.PKG","browser_download_url":"https://x/A.PKG"}]}]"#
+        XCTAssertEqual(try Links.pickAsset(Data(one.utf8)).absoluteString, "https://x/A.PKG")
+        XCTAssertThrowsError(try Links.pickAsset(Data("[]".utf8)))
+    }
+
+    func testRanges() {
+        XCTAssertTrue(FileSender.range("bytes=0-9", size: 100)! == (0, 9, true))
+        XCTAssertTrue(FileSender.range("bytes=90-", size: 100)! == (90, 99, true))
+        XCTAssertTrue(FileSender.range("bytes=-10", size: 100)! == (90, 99, true))
+        XCTAssertTrue(FileSender.range(nil, size: 100)! == (0, 99, false))
+        XCTAssertNil(FileSender.range("bytes=100-", size: 100))
+        var c = Coverage()
+        c.add(0, 10); c.add(20, 30); c.add(5, 22); c.add(5, 6)
+        XCTAssertEqual(c.total, 30)
+        XCTAssertEqual(c.parts.count, 1)
+    }
+
+    // MARK: Strona na telefon
+
+    func call(_ method: String, _ path: String, _ body: Data = Data("{}".utf8), cookie: String = "", mark: Bool = true, host: String = "127.0.0.1") -> (Int, String, String) {
+        let s = Socket.connect("127.0.0.1", remote.port, timeout: 5)!
+        _ = s.write(Data("\(method) \(path) HTTP/1.1\r\nHost: \(host)\r\nConnection: close\r\n\(mark ? "X-PkgDrop: 1\r\n" : "")\(cookie.isEmpty ? "" : "Cookie: \(cookie)\r\n")Content-Length: \(body.count)\r\n\r\n".utf8) + body)
+        var d = Data()
+        while let x = s.read(65_536), !x.isEmpty { d.append(x) }
+        let t = String(decoding: d, as: UTF8.self), code = Int(t.split(separator: " ").dropFirst().first ?? "0") ?? 0
+        let set = t.components(separatedBy: "Set-Cookie: ").dropFirst().first?.prefix { $0 != ";" } ?? ""
+        return (code, String(set), t)
+    }
+
+    func testPhonePageNeedsPIN() throws {
+        XCTAssertEqual(call("GET", "/").0, 404, "Wyłączona strona nie istnieje")
+        remote.update(access: .init(enabled: true, pin: "482913"))
+        XCTAssertEqual(call("GET", "/").0, 200)
+        XCTAssertEqual(call("GET", "/", host: "evil.example").0, 404)
+        XCTAssertEqual(call("GET", "/api/state").0, 401)
+        XCTAssertEqual(call("POST", "/api/link", Data(#"{"url":"http://x/a.pkg"}"#.utf8)).0, 401)
+        XCTAssertEqual(call("PUT", "/api/upload/a.pkg", TestPkg.make()).0, 401)
+        XCTAssertEqual(call("POST", "/api/login", Data(#"{"pin":"482913"}"#.utf8), mark: false).0, 403)
+        XCTAssertEqual(call("POST", "/api/login", Data(#"{"pin":"000000"}"#.utf8)).0, 401)
+        let (code, cookie, _) = call("POST", "/api/login", Data(#"{"pin":"482 913"}"#.utf8))
+        XCTAssertEqual(code, 200)
+        XCTAssertEqual(call("GET", "/api/state", cookie: cookie).0, 200)
+        let d = TestPkg.make(size: 500_000)
+        XCTAssertEqual(call("PUT", "/api/upload/..%2F..%2Fz%20telefonu.pkg", d, cookie: cookie).0, 200)
+        wait(.done)
+        XCTAssertEqual(ps4.with { ps4.tasks.values.first?.data }, d)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dir.appendingPathComponent("z telefonu.pkg").path))
+        XCTAssertEqual(call("PUT", "/api/upload/a.pkg", Data(count: 200), cookie: cookie).0, 400)
+        remote.update(access: .init(enabled: true, pin: "111111"))
+        XCTAssertEqual(call("GET", "/api/state", cookie: cookie).0, 401, "Nowy PIN wylogowuje")
+    }
+
+    func testPINIsLockedAfterFiveTries() {
+        remote.update(access: .init(enabled: true, pin: "482913"))
+        for _ in 0..<5 { XCTAssertEqual(call("POST", "/api/login", Data(#"{"pin":"1"}"#.utf8)).0, 401) }
+        XCTAssertEqual(call("POST", "/api/login", Data(#"{"pin":"482913"}"#.utf8)).0, 429)
+    }
+
+    func testReplyWithHexNumbers() throws {
+        let r = try PS4Client.parse(Data("{ \"status\": \"success\", \"error\": 0, \"length_total\": 0xFFFFFFFFF }".utf8))
+        XCTAssertEqual(r.int("length_total"), 0xFFFFFFFFF)
+        XCTAssertEqual(try PS4Client.parse(Data("{ \"status\": \"fail\", \"error_code\": 0x80990015 }".utf8)).code, PS4Client.duplicate)
+        XCTAssertThrowsError(try PS4Client.parse(Data()))
+    }
+
+    func testLocalSpeed() throws {
+        ps4.piece = 40_000_000
+        let d = TestPkg.make(size: 0x2000, declared: 400_000_000) + Data(count: 400_000_000 - 0x2000)
+        queue.add(files: [try file("duzy.pkg", d)])
+        let t = Date()
+        wait(.done, 0, 60)
+        print("PREDKOSC: \(Int(400 / Date().timeIntervalSince(t))) MB/s")
+    }
+}

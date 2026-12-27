@@ -1,0 +1,102 @@
+name: Build
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['docs/**', 'README.md']
+  workflow_dispatch:
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: write
+jobs:
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile
+        run: |
+          set -o pipefail
+          swift build --build-tests 2>&1 | tee build.log | grep -E "error:|warning:" | sort -u | head -80 || true
+          grep -q "Build complete" build.log
+      - name: Test
+        env:
+          SHOTS: ${{ github.workspace }}/shots
+        run: |
+          set -o pipefail
+          swift test --skip-build 2>&1 | grep -vE "' passed|started at|' started"
+      - name: Build the app
+        run: |
+          set -o pipefail
+          App/build.sh 2>&1 | grep -vE "^\\[[0-9]+/" | tail -40
+      - name: Launch
+        run: |
+          open dist/PkgDrop.app; sleep 8
+          pgrep -x PkgDrop && screencapture -x shots/0-ekran.png
+          lsof -nP -iTCP -sTCP:LISTEN | grep PkgDrop
+          cat ~/Library/Logs/PkgDrop.log
+          osascript -e 'tell application id "io.github.mbudzio.pkgdrop" to quit' ; sleep 3
+          ! pgrep -x PkgDrop
+      - name: End-to-end test with a simulated PS4
+        run: python3 Tests/e2e.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: windows, path: shots, if-no-files-found: ignore }
+      - uses: actions/upload-artifact@v4
+        with: { name: PkgDrop, path: dist/PkgDrop.zip }
+      # The "build" branch holds only the latest result: the app and window images.
+      - name: Save the result
+        if: always()
+        run: |
+          rm -rf /tmp/out; mkdir /tmp/out
+          cp -R shots /tmp/out/windows 2>/dev/null || true
+          cp dist/PkgDrop.zip /tmp/out/ 2>/dev/null || true
+          (cd /tmp/out && [ -f PkgDrop.zip ] && shasum -a 256 PkgDrop.zip > PkgDrop.zip.sha256)
+          echo "$GITHUB_SHA" > /tmp/out/commit.txt
+          cd /tmp/out && git init -q -b build && git add -A
+          git -c user.name=github-actions -c user.email=actions@github.com commit -qm "Build result $GITHUB_SHA"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/$GITHUB_REPOSITORY.git" build
+
+  # Tag and release for the number in VERSION, only after a successful build and tests.
+  # Never moves existing tags or replaces files in existing releases; keeps the notes in line with CHANGELOG.md.
+  release:
+    needs: mac
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@v4
+        with: { name: PkgDrop, path: dist }
+      - name: Tag and release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          w=$(tr -d '[:space:]' < VERSION)
+          [[ "$w" =~ ^[0-9]+(\.[0-9]+){1,2}$ ]] || { echo "::error::Invalid number in VERSION: $w"; exit 1; }
+          heading=$(grep -E "^## ${w//./\\.}( |$)" CHANGELOG.md | head -1 || true)
+          [ -n "$heading" ] || { echo "::error::No ## $w section in CHANGELOG.md"; exit 1; }
+          awk -v n="$heading" '$0 == n { f = 1; next } /^## / { if (f) exit } f' CHANGELOG.md | sed '/./,$!d' > notes.md
+          grep -q '[^[:space:]]' notes.md || { echo "::error::Empty $w section in CHANGELOG.md"; exit 1; }
+          pre=false; [[ "$heading" == *"(pre-release)"* ]] && pre=true
+
+          # tells "not found" (404) from an access or network error
+          exists() {
+            if gh api "repos/$GH_REPO/$1" > reply.json 2> error.txt; then return 0; fi
+            grep -q 'HTTP 404' error.txt && return 1
+            echo "::error::$(cat error.txt)"; exit 1
+          }
+          if exists "releases/tags/$w"; then
+            if [ "$(jq -r .prerelease reply.json)" != "$pre" ] || ! diff -q <(jq -r '.body // ""' reply.json | tr -d '\r') notes.md >/dev/null; then
+              gh release edit "$w" --prerelease="$pre" --notes-file notes.md
+              echo "Updated release $w, pre-release: $pre"
+            else echo "Release $w is up to date."; fi
+            exit 0
+          fi
+          if exists "git/ref/tags/$w"; then echo "::error::Tag $w already exists without a release. Raise the number in VERSION."; exit 1; fi
+          (cd dist && sha256sum PkgDrop.zip > PkgDrop.zip.sha256)
+          gh release create "$w" dist/PkgDrop.zip dist/PkgDrop.zip.sha256 --target "$GITHUB_SHA" --title "PkgDrop $w" --notes-file notes.md --prerelease="$pre"
+          echo "Created tag and release $w at $GITHUB_SHA"

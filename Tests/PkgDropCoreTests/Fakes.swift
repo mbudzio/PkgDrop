@@ -1,0 +1,107 @@
+import Foundation
+@testable import PkgDropCore
+
+/// Buduje mały, poprawnie zbudowany pakiet testowy.
+enum TestPkg {
+    static func be(_ v: UInt64, _ n: Int) -> Data { Data((0..<n).reversed().map { UInt8(truncatingIfNeeded: v >> (UInt64($0) * 8)) }) }
+    static func le(_ v: UInt32, _ n: Int) -> Data { Data((0..<n).map { UInt8(truncatingIfNeeded: v >> (UInt32($0) * 8)) }) }
+
+    static func sfo(_ s: [(String, String)], system: UInt32) -> Data {
+        var keys = Data(), vals = Data(), index = Data()
+        let all: [(String, Data, UInt16)] = s.map { ($0.0, Data($0.1.utf8) + [0], 0x0204) } + [("SYSTEM_VER", le(system, 4), 0x0404)]
+        for (k, v, f) in all {
+            index += le(UInt32(keys.count), 2) + le(UInt32(f), 2) + le(UInt32(v.count), 4) + le(UInt32(v.count), 4) + le(UInt32(vals.count), 4)
+            keys += Data(k.utf8) + [0]
+            vals += v
+        }
+        let k = 20 + index.count
+        return Data([0, 0x50, 0x53, 0x46, 1, 1, 0, 0]) + le(UInt32(k), 4) + le(UInt32(k + keys.count), 4) + le(UInt32(all.count), 4) + index + keys + vals
+    }
+
+    static func make(title: String = "Górski Szlak", id: String = "ABCD12345", cat: String = "gd", system: UInt32 = 0x05050000, size: Int = 300_000, declared: Int? = nil) -> Data {
+        let sfo = sfo([("APP_VER", "01.02"), ("CATEGORY", cat), ("TITLE", title), ("TITLE_ID", id)], system: system)
+        let png = Data([0x89, 0x50, 0x4E, 0x47, 1, 2, 3, 4, 5])
+        var d = Data(count: 0x2000)
+        func put(_ o: Int, _ x: Data) { d.replaceSubrange(o..<o + x.count, with: x) }
+        put(0, PkgReader.magic); put(0x10, be(2, 4)); put(0x18, be(0x1000, 4))
+        put(0x40, Data("XX0000-\(id)_00-0000000000000000".utf8))
+        put(0x430, be(UInt64(declared ?? size), 8))
+        put(0x1000, be(0x1000, 4)); put(0x1010, be(0x1800, 4) + be(UInt64(sfo.count), 4))
+        put(0x1020, be(0x1200, 4)); put(0x1030, be(0x1C00, 4) + be(UInt64(png.count), 4))
+        put(0x1800, sfo); put(0x1C00, png)
+        while d.count < size { d.append(UInt8(truncatingIfNeeded: d.count &* 31 >> 3)) }
+        return d
+    }
+}
+
+/// Udaje Remote Package Installer: pobiera pakiet z podanego adresu, fragmentami i z dopisanymi parametrami.
+final class FakePS4 {
+    struct Task { var url = ""; var data = Data(); var total = 0; var paused = false; var gone = false; var error = 0; var cid = "" }
+    var server: HTTPServer!
+    let lock = NSLock()
+    var tasks: [Int: Task] = [:]
+    var calls: [String] = []
+    var next = 133
+    var piece = 40_000
+    var delay = 0.0
+    var installReply: String?
+    var duplicateOnce = false
+    var muteProgress = false
+    var maxActive = 0
+
+    init() throws {
+        server = HTTPServer { [unowned self] q, c in self.handle(q, c) }
+        try server.start(ports: [0])
+    }
+
+    func with<T>(_ f: () -> T) -> T { lock.lock(); defer { lock.unlock() }; return f() }
+    static func get(_ url: String, _ a: Int, _ b: Int) -> (Int, Data) {
+        var d = Data()
+        let o = Web.get(URL(string: url)!, headers: ["Range": "bytes=\(a)-\(b)"]) { d.append($0); return true }
+        return (o.status, d)
+    }
+
+    func handle(_ q: Request, _ c: Connection) {
+        let o = (try? JSONSerialization.jsonObject(with: c.body(limit: 100_000) ?? Data())) as? [String: Any] ?? [:]
+        let cmd = String(q.path.dropFirst(5)), id = o["task_id"] as? Int ?? -1
+        with { calls.append(cmd) }
+        c.keepAlive = false
+        func say(_ s: String) { c.send(200, Data(s.utf8)) }
+        let ok = "{ \"status\": \"success\" }\n"
+        switch cmd {
+        case "install":
+            if let r = with({ installReply }) { return say(r) }
+            if with({ let d = duplicateOnce; duplicateOnce = false; return d }) { return say("{ \"status\": \"fail\", \"error_code\": 0x80990015 }\n") }
+            let url = (o["packages"] as? [String])?.first ?? ""
+            let (st, head) = FakePS4.get(url, 0, 0x1FFF)
+            guard st == 206, let info = try? PkgReader.read({ a, n in head.count >= Int(a) + n ? head.subdata(in: Int(a)..<Int(a) + n) : nil }) else {
+                return say("{ \"status\": \"fail\", \"error\": \"Unable to set up prerequisites for package '\(url)'.\" }\n")
+            }
+            let t: Int = with { next += 1; tasks[next] = Task(url: url, total: Int(info.declaredSize), cid: info.contentID); return next }
+            Thread { [weak self] in self?.download(t) }.start()
+            say("{ \"status\": \"success\", \"task_id\": \(t), \"title\": \"\(info.title)\" }\n")
+        case "get_task_progress":
+            if with({ muteProgress }) { c.socket.shutdown(); return }
+            guard let t = with({ tasks[id] }) else { return say("{ \"status\": \"fail\", \"error_code\": 0x80990010 }\n") }
+            say(String(format: "{ \"status\": \"success\", \"bits\": 0x0, \"error\": %d, \"length\": 0x%X, \"transferred\": 0x%X, \"length_total\": 0x%X, \"transferred_total\": 0x%X, \"num_index\": 0, \"rest_sec\": 1 }\n", t.error, t.total, t.data.count, t.total, t.data.count))
+        case "find_task": say("{ \"status\": \"success\", \"task_id\": 77 }")
+        case "pause_task": with { tasks[id]?.paused = true }; say(ok)
+        case "resume_task": with { tasks[id]?.paused = false }; say(ok)
+        case "unregister_task": with { tasks[id] = nil }; say(ok)
+        default: say(ok)
+        }
+    }
+
+    func download(_ id: Int) {
+        while let t = with({ tasks[id] }), t.data.count < t.total, t.error == 0 {
+            if t.paused { usleep(20_000); continue }
+            with { maxActive = max(maxActive, tasks.values.filter { $0.data.count < $0.total && $0.error == 0 }.count) }
+            let a = t.data.count, b = min(a + piece, t.total) - 1
+            let (st, d) = FakePS4.get(t.url + "?product=0123&downloadId=00000\(id)&du=000", a, b)
+            with {
+                if st == 206 { tasks[id]?.data.append(d) } else { tasks[id]?.error = -2137452540 }
+            }
+            if delay > 0 { Thread.sleep(forTimeInterval: delay) }
+        }
+    }
+}
