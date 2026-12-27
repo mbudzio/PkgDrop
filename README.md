@@ -12,7 +12,7 @@ A native Mac app that sends `.pkg` files to a PS4 over your local network — by
 - Reads each package and shows its icon, title, version, size and required system version before sending.
 - Finds consoles on your network and remembers several of them.
 - Optional page for your phone, protected with a PIN.
-- English and Polish, light and dark, following your system.
+- English and Polish, with a dark interface.
 
 ## Requirements
 
