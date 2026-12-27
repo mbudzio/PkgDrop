@@ -2,7 +2,7 @@ import Foundation
 
 /// Pobieranie z internetu przez Maca, z wznawianiem.
 final class Web: NSObject, URLSessionDataDelegate {
-    static let agent = "PkgDrop/2.0"
+    static let agent = "PkgDrop/1.0"
 
     struct Outcome { var status: Int; var total: Int64; var error: Error? }
 
