@@ -53,6 +53,7 @@ public struct SettingsView: View {
         }
         .id(model.settings.language).font(.system(size: 14)).foregroundColor(.ink).background(Color.page)
         .frame(maxHeight: .infinity).background(Color.page).ignoresSafeArea().frame(width: 820, height: 552)
+        .preferredColorScheme(.dark)
     }
 
     private var general: some View {

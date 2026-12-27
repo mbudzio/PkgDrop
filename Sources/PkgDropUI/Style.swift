@@ -2,28 +2,32 @@ import AppKit
 import PkgDropCore
 import SwiftUI
 
-// Native, system-driven palette: semantic macOS colors plus the user's own accent.
-// Light and dark, and the accent color, follow the system automatically.
+// Fixed dark palette, in the spirit of Transmission. One look, dark only.
+private func hex(_ v: UInt32) -> Color {
+    Color(.sRGB, red: Double((v >> 16) & 0xFF) / 255, green: Double((v >> 8) & 0xFF) / 255, blue: Double(v & 0xFF) / 255, opacity: 1)
+}
+
 extension Color {
-    static let page = Color(nsColor: .windowBackgroundColor)
-    static let bar = Color(nsColor: .controlBackgroundColor)
-    static let side = Color(nsColor: .controlBackgroundColor)
-    static let surface = Color(nsColor: .underPageBackgroundColor)
-    static let ink = Color(nsColor: .labelColor)
-    static let mute = Color(nsColor: .secondaryLabelColor)
-    static let faint = Color(nsColor: .tertiaryLabelColor)
-    static let rule = Color(nsColor: .separatorColor)
-    static let field = Color(nsColor: .tertiaryLabelColor)
-    static let edge = Color(nsColor: .separatorColor)
-    static let act = Color(nsColor: .controlAccentColor)
-    static let link = Color(nsColor: .linkColor)
-    static let soft = Color(nsColor: .unemphasizedSelectedContentBackgroundColor)
-    static let good = Color(nsColor: .systemGreen)
-    static let bad = Color(nsColor: .systemRed)
-    static let goodSoft = Color(nsColor: .systemGreen).opacity(0.14)
-    static let badSoft = Color(nsColor: .systemRed).opacity(0.14)
-    static let slot = Color(nsColor: .quaternaryLabelColor)
-    static let fill = Color(nsColor: .controlAccentColor)
+    static let page = hex(0x232228)      // window
+    static let bar = hex(0x2c2b31)       // toolbar / bars
+    static let side = hex(0x2a2930)      // sidebar
+    static let surface = hex(0x2c2b33)   // cards / fields back
+    static let ink = hex(0xededf0)       // primary text
+    static let mute = hex(0x9b9aa3)      // secondary text
+    static let faint = hex(0x6f6e77)     // tertiary text
+    static let rule = hex(0x37363e)      // hairline
+    static let field = hex(0x44434c)     // field border
+    static let edge = hex(0x44434c)      // control border
+    static let act = hex(0x3b82f6)       // accent (blue)
+    static let link = hex(0x5b9bff)      // links
+    static let soft = hex(0x27262d)      // active row highlight
+    static let good = hex(0x34c759)
+    static let bad = hex(0xff6b6b)
+    static let goodSoft = hex(0x1a7f4b).opacity(0.22)
+    static let badSoft = hex(0xff6b6b).opacity(0.16)
+    static let slot = hex(0x35343c)      // progress track
+    static let fill = hex(0x3b82f6)      // progress fill
+    static let fieldBack = hex(0x1c1b21) // inset field background
 }
 
 struct Primary: ButtonStyle {
@@ -68,10 +72,10 @@ struct Bar: View {
         GeometryReader { g in
             ZStack(alignment: .leading) {
                 Capsule().fill(Color.slot)
-                Capsule().fill(Color.fill).frame(width: max(value > 0 ? 8 : 0, g.size.width * min(1, value)))
+                Capsule().fill(Color.fill).frame(width: max(value > 0 ? 10 : 0, g.size.width * min(1, value)))
             }
         }
-        .frame(height: 6)
+        .frame(height: 7)
         .accessibilityElement()
         .accessibilityLabel(Text(tr("Postęp", "Progress")))
         .accessibilityValue(Text("\(Int(value * 100))%"))
