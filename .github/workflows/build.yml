@@ -94,6 +94,9 @@ jobs:
               gh release edit "$w" --prerelease="$pre" --notes-file notes.md
               echo "Updated release $w, pre-release: $pre"
             else echo "Release $w is up to date."; fi
+            (cd dist && sha256sum PkgDrop.zip > PkgDrop.zip.sha256)
+            gh release upload "$w" dist/PkgDrop.zip dist/PkgDrop.zip.sha256 --clobber
+            echo "Refreshed the app in release $w"
             exit 0
           fi
           if exists "git/ref/tags/$w"; then echo "::error::Tag $w already exists without a release. Raise the number in VERSION."; exit 1; fi
