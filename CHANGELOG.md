@@ -2,6 +2,10 @@
 
 A heading that ends in "(pre-release)" creates a pre-release on GitHub. Removing the marker turns it into a regular release.
 
+## 1.0.2
+
+- Fixed hard-to-read dark text in input fields, for example when pasting a link.
+
 ## 1.0.1
 
 Redesigned interface with a dark theme.

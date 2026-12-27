@@ -4,6 +4,10 @@ import PkgDropUI
 import SwiftUI
 
 final class Delegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ n: Notification) {
+        // One dark look everywhere, including native controls like text fields and menus.
+        NSApp.appearance = NSAppearance(named: .darkAqua)
+    }
     func applicationShouldTerminateAfterLastWindowClosed(_ a: NSApplication) -> Bool { false }
     func application(_ a: NSApplication, open urls: [URL]) { MainActor.assumeIsolated { AppModel.shared.open(urls) } }
     func applicationShouldTerminate(_ a: NSApplication) -> NSApplication.TerminateReply {
