@@ -61,4 +61,5 @@ PkgDrop is provided as is, without warranty. It is a tool for installing homebre
 ## Contact
 
 Questions and bug reports: **[GitHub Issues](https://github.com/mbudzio/PkgDrop/issues)**. By BudziO.
+
 brewology forum: budzio
