@@ -2,6 +2,12 @@
 
 A heading that ends in "(pre-release)" creates a pre-release on GitHub. Removing the marker turns it into a regular release.
 
+## 1.0.3
+
+- When a send fails because a partly-downloaded file from an earlier attempt is
+  still on the PS4, PkgDrop now clears it and retries automatically.
+- Clearer message for that case instead of a raw error code.
+
 ## 1.0.2
 
 - Fixed hard-to-read dark text in input fields, for example when pasting a link.

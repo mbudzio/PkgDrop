@@ -469,7 +469,10 @@ public final class SendQueue: @unchecked Sendable {
         }
         sync { it.view.state = .connecting; it.view.note = nil }
         var r = try ps4.install(url)
-        if r.code == PS4Client.duplicate, try ps4.clearDuplicate(contentID: it.view.info.contentID) { r = try ps4.install(url) }
+        // A duplicate task, or a leftover partial file from an interrupted send, blocks
+        // a new task. Clear the old one for this package and try once more.
+        if let c = r.code, c == PS4Client.duplicate || c == PS4Client.leftover,
+           try ps4.clearDuplicate(contentID: it.view.info.contentID) { r = try ps4.install(url) }
         guard r.ok else {
             if path == nil, r.code == nil {
                 // the console can't download from this address, so the Mac does it

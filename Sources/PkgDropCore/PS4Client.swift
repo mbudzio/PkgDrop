@@ -5,6 +5,9 @@ public struct PS4Client {
     public static let defaultPort: UInt16 = 12800
     static let duplicate: UInt32 = 0x8099_0015, installed: UInt32 = 0x8099_0088, noSpace: UInt32 = 0x8099_0085
     static let missingFile: UInt32 = 0x8099_1404
+    // The installer can't register the task, usually because a partly-downloaded
+    // file from an earlier, interrupted send is still on the console.
+    static let leftover: UInt32 = 0x8099_0086
 
     public let ip: String
     public let port: UInt16
@@ -121,6 +124,9 @@ public struct PS4Client {
                 return Problem("Ten pakiet jest już na liście pobierania PS4. Usuń go z jej powiadomień i spróbuj ponownie.",
                                "This package is already in the PS4's download list. Delete it from the PS4's notifications and try again.")
             case noSpace: return Problem("Na PS4 brakuje miejsca.", "The PS4 is out of storage space.")
+            case leftover:
+                return Problem("Na PS4 został niedokończony plik z poprzedniej próby. Usuń go w powiadomieniach PS4 (Powiadomienia → Pobieranie) i spróbuj ponownie.",
+                               "A partly-downloaded file from an earlier attempt is still on the PS4. Delete it in the PS4's notifications (Notifications → Downloads) and try again.")
             default: return Problem("PS4 odrzuciła pakiet (kod \(hex(c))).", "The PS4 rejected the package (code \(hex(c))).")
             }
         }
