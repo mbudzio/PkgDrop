@@ -2,6 +2,14 @@
 
 A heading that ends in "(pre-release)" creates a pre-release on GitHub. Removing the marker turns it into a regular release.
 
+## 1.0.7
+
+- Safer updates: the current app is kept until the new one is in place, and an
+  update without a matching checksum is never installed.
+- "Check for Updates" now says when GitHub can't be reached, instead of claiming
+  you're on the latest version.
+- Updating waits until the current transfer to the PS4 is finished.
+
 ## 1.0.6
 
 - In-app updates: PkgDrop checks GitHub for a newer release on launch and from the

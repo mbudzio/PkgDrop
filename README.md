@@ -8,6 +8,7 @@ A native Mac app that sends `.pkg` files to a PS4 over your local network — by
 
 - Drop files or folders on the window, or paste a link (including GitHub releases).
 - Sends packages one after another: game, then update, then add-ons.
+- Updates itself from GitHub Releases in one click.
 - Shows progress, speed and time left. Pause, resume or cancel any transfer.
 - Reads each package and shows its icon, title, version, size and required system version before sending.
 - Finds consoles on your network and remembers several of them.

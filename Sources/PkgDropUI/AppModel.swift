@@ -178,7 +178,11 @@ public final class AppModel: ObservableObject {
 
     public func checkUpdate(manual: Bool = false) {
         Task {
-            let u = await Updater.check(current: AppModel.version)
+            let u: Update?
+            do { u = try await Updater.check(current: AppModel.version) } catch {
+                if manual { self.updateAlert = (error as? Problem)?.text ?? Updater.unreachable.text }
+                return
+            }
             self.update = u
             if manual, u == nil {
                 self.updateAlert = tr("Masz już najnowszą wersję (\(AppModel.version)).", "You're already on the latest version (\(AppModel.version)).")
@@ -219,12 +223,21 @@ public final class AppModel: ObservableObject {
         }
     }
 
+    private static var busy: String {
+        tr("PS4 pobiera teraz plik. Zaktualizuj PkgDrop po zakończeniu wysyłania.",
+           "The PS4 is downloading a file. Update PkgDrop when the transfer is finished.")
+    }
+
     func runUpdate() {
         guard let u = update, !updating else { return }
+        guard active == nil else { updateAlert = Self.busy; return }
         updating = true
         Task {
             do {
                 let app = try await Updater.fetch(u)
+                self.refresh()
+                // A transfer may have started while the update was downloading.
+                guard self.active == nil else { self.updating = false; self.updateAlert = Self.busy; return }
                 try Updater.apply(newApp: app)
                 NSApp.terminate(nil)
             } catch {

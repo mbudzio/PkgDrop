@@ -14,9 +14,9 @@ public struct Update: Sendable {
 public enum Updater {
     public static let repo = "mbudzio/PkgDrop"
 
-    /// Returns the latest release only if it is newer than `current`.
-    public static func check(current: String) async -> Update? {
-        guard let url = URL(string: "https://api.github.com/repos/\(repo)/releases/latest") else { return nil }
+    /// Returns the latest release if it is newer than `current`, nil when up to date. Throws when GitHub can't be checked.
+    public static func check(current: String) async throws -> Update? {
+        guard let url = URL(string: "https://api.github.com/repos/\(repo)/releases/latest") else { throw unreachable }
         var req = URLRequest(url: url)
         req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         req.setValue("PkgDrop/\(current)", forHTTPHeaderField: "User-Agent")
@@ -25,7 +25,7 @@ public enum Updater {
               (resp as? HTTPURLResponse)?.statusCode == 200,
               let o = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let rawTag = o["tag_name"] as? String,
-              let assets = o["assets"] as? [[String: Any]] else { return nil }
+              let assets = o["assets"] as? [[String: Any]] else { throw unreachable }
         let tag = rawTag.trimmingCharacters(in: CharacterSet(charactersIn: "vV "))
         guard isNewer(tag, than: current) else { return nil }
         func asset(_ suffix: String) -> URL? {
@@ -35,7 +35,7 @@ public enum Updater {
             }
             return nil
         }
-        guard let zip = asset(".zip") else { return nil }
+        guard let zip = asset(".zip") else { throw unreachable }
         let page = (o["html_url"] as? String).flatMap(URL.init) ?? URL(string: "https://github.com/\(repo)/releases/latest")!
         return Update(version: tag, notes: (o["body"] as? String) ?? "", page: page, zip: zip, sha256: asset(".zip.sha256"))
     }
@@ -61,20 +61,20 @@ public enum Updater {
         guard (resp as? HTTPURLResponse)?.statusCode == 200 else { throw problem }
         let zip = dir.appendingPathComponent("PkgDrop.zip")
         try fm.moveItem(at: tmp, to: zip)
-        // Verify against the published checksum when present.
-        if let s = u.sha256, let (shaData, shaResp) = try? await URLSession.shared.data(from: s),
-           (shaResp as? HTTPURLResponse)?.statusCode == 200 {
-            let expected = String(decoding: shaData, as: UTF8.self)
-                .split(whereSeparator: { $0 == " " || $0 == "\n" || $0 == "\t" }).first.map(String.init)?.lowercased()
-            let actual = try sha256(of: zip)
-            if let expected, !expected.isEmpty, expected != actual {
-                throw Problem("Pobrany plik nie zgadza się z sumą kontrolną. Spróbuj ponownie.",
-                              "The downloaded file doesn't match its checksum. Try again.")
-            }
+        // Every release has a checksum; without it the update isn't installed.
+        guard let s = u.sha256 else { throw problem }
+        let (shaData, shaResp) = try await URLSession.shared.data(from: s)
+        guard (shaResp as? HTTPURLResponse)?.statusCode == 200 else { throw problem }
+        let expected = String(decoding: shaData, as: UTF8.self)
+            .split(whereSeparator: { $0 == " " || $0 == "\n" || $0 == "\t" }).first.map(String.init)?.lowercased()
+        guard try sha256(of: zip) == expected else {
+            throw Problem("Pobrany plik nie zgadza się z sumą kontrolną. Spróbuj ponownie.",
+                          "The downloaded file doesn't match its checksum. Try again.")
         }
         try run("/usr/bin/ditto", ["-x", "-k", zip.path, dir.path])
         let items = try fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
         guard let app = items.first(where: { $0.pathExtension == "app" }) else { throw problem }
+        try run("/usr/bin/codesign", ["--verify", "--strict", app.path])
         return app
     }
 
@@ -87,19 +87,25 @@ public enum Updater {
             throw Problem("Brak uprawnień do podmiany aplikacji w tym miejscu. Przenieś PkgDrop do folderu Programy i spróbuj ponownie.",
                           "No permission to replace the app here. Move PkgDrop to your Applications folder and try again.")
         }
-        let pid = ProcessInfo.processInfo.processIdentifier
-        func q(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'" }
-        let script = [
-            "while kill -0 \(pid) 2>/dev/null; do sleep 0.3; done",
-            "/bin/rm -rf \(q(current.path))",
-            "/bin/mv \(q(newApp.path)) \(q(current.path))",
-            "/usr/bin/xattr -dr com.apple.quarantine \(q(current.path)) 2>/dev/null || true",
-            "/usr/bin/open \(q(current.path))",
-        ].joined(separator: "\n")
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/bin/sh")
-        p.arguments = ["-c", script]
+        p.arguments = ["-c", swapScript(pid: ProcessInfo.processInfo.processIdentifier, current: current, newApp: newApp)]
         try p.run()
+    }
+
+    /// Waits for `pid` to exit, swaps the app and opens it. The old app is kept until the new one is in place.
+    static func swapScript(pid: Int32, current: URL, newApp: URL, open: String = "/usr/bin/open") -> String {
+        let old = current.deletingLastPathComponent().appendingPathComponent(".PkgDrop-old-\(pid)")
+        func q(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'" }
+        return [
+            "while kill -0 \(pid) 2>/dev/null; do sleep 0.3; done",
+            "if /bin/mv \(q(current.path)) \(q(old.path)); then",
+            "  if /bin/mv \(q(newApp.path)) \(q(current.path)); then /bin/rm -rf \(q(old.path))",
+            "  else /bin/rm -rf \(q(current.path)); /bin/mv \(q(old.path)) \(q(current.path)); fi",
+            "fi",
+            "/usr/bin/xattr -dr com.apple.quarantine \(q(current.path)) 2>/dev/null || true",
+            "\(open) \(q(current.path))",
+        ].joined(separator: "\n")
     }
 
     static func sha256(of url: URL) throws -> String {
@@ -116,5 +122,7 @@ public enum Updater {
         if p.terminationStatus != 0 { throw problem }
     }
 
+    public static let unreachable = Problem("Nie udało się sprawdzić aktualizacji. Sprawdź połączenie z internetem i spróbuj ponownie.",
+                                     "Couldn't check for updates. Check your internet connection and try again.")
     static let problem = Problem("Nie udało się pobrać aktualizacji.", "The update couldn't be downloaded.")
 }
