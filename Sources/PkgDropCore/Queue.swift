@@ -62,6 +62,8 @@ public final class SendQueue: @unchecked Sendable {
         var force = false
         var wantPause = false
         var cancelled = false
+        /// Name of the file in the current send's address. A new send gets a new one, so old connections can't mix in.
+        var token = ""
         var coverage = Coverage()
         var confirmed: Int64 = 0
         var noteUntil = Date.distantPast
@@ -82,12 +84,71 @@ public final class SendQueue: @unchecked Sendable {
     private var hold = false
     private var stopped = false
 
+    private struct Saved: Codable {
+        struct Entry: Codable {
+            var file: String, info: PkgInfo, size: Int64, path: String?, source: String?
+            var own: Bool, force: Bool, done: Bool, error: Problem?
+        }
+        var hold = false
+        var items: [Entry] = []
+    }
+    private var lastSaved = Data()
+    private var listFile: URL { folder.deletingLastPathComponent().appendingPathComponent("queue.json") }
+
+    /// Writes the list to disk when it has changed. Call with the lock held.
+    private func save() {
+        guard !stopped else { return }
+        var s = Saved(hold: hold || items.contains { $0.view.state.isActive && $0.wantPause })
+        s.items = items.map { it in
+            var info = it.view.info
+            info.icon = nil
+            return .init(file: it.view.file, info: info, size: it.view.size, path: it.path?.path, source: it.source?.absoluteString,
+                         own: it.own, force: it.force, done: it.view.state == .done, error: it.view.state == .failed ? it.view.error : nil)
+        }
+        let e = JSONEncoder()
+        e.outputFormatting = .sortedKeys
+        guard let d = try? e.encode(s), d != lastSaved else { return }
+        do {
+            try d.write(to: listFile, options: .atomic)
+            // links may contain private keys
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: listFile.path)
+            lastSaved = d
+        } catch { log("Queue list: \(error.localizedDescription)") }
+    }
+
+    private func restore() {
+        guard let d = try? Data(contentsOf: listFile), let s = try? JSONDecoder().decode(Saved.self, from: d) else { return }
+        hold = s.hold && s.items.contains { !$0.done && $0.error == nil }
+        for e in s.items {
+            let it = Item()
+            it.view.id = SendQueue.newID()
+            it.view.file = e.file; it.view.info = e.info; it.view.size = e.size
+            it.path = e.path.map { URL(fileURLWithPath: $0) }
+            it.source = e.source.flatMap { URL(string: $0) }
+            it.view.isLink = it.source != nil
+            it.own = e.own; it.force = e.force
+            if it.own, let p = it.path, !FileManager.default.fileExists(atPath: p.path) { it.path = nil }
+            if e.done { it.view.state = .done; it.view.bytes = e.size }
+            if let p = e.error { it.view.state = .failed; it.view.error = p }
+            items.append(it)
+        }
+    }
+
+    /// Icons aren't saved with the list, so they are read again from the files.
+    private func loadIcons() {
+        for (it, p) in sync({ items.compactMap { it in it.path.map { (it, $0) } } }) {
+            if let icon = (try? PkgReader.read(file: p))?.icon { sync { it.view.info.icon = icon } }
+        }
+    }
+
     public init(folder: URL) {
         self.folder = folder
         let fm = FileManager.default
         try? fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        restore()
+        let known = Set(items.compactMap { $0.path?.lastPathComponent })
         for f in (try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [] {
-            if f.pathExtension.lowercased() == "pkg", let it = try? make(file: f, own: true) {
+            if f.pathExtension.lowercased() == "pkg", !known.contains(f.lastPathComponent), let it = try? make(file: f, own: true) {
                 it.view.state = .failed
                 it.view.error = Problem("Wysyłanie przerwano, bo program został zamknięty.", "Sending stopped because the app was closed.")
                 items.append(it)
@@ -96,7 +157,7 @@ public final class SendQueue: @unchecked Sendable {
     }
 
     public func start() {
-        let t = Thread { [weak self] in self?.work() }
+        let t = Thread { [weak self] in self?.loadIcons(); self?.work() }
         t.name = "queue"
         t.qualityOfService = .userInitiated
         t.start()
@@ -105,6 +166,7 @@ public final class SendQueue: @unchecked Sendable {
     /// Stops the queue and deletes copies the PS4 has already downloaded.
     public func stop() {
         sync {
+            save()
             stopped = true
             for it in items where it.own && it.view.state == .done { if let p = it.path { try? FileManager.default.removeItem(at: p) } }
             lock.broadcast()
@@ -132,12 +194,12 @@ public final class SendQueue: @unchecked Sendable {
     }
 
     /// The file served to the console.
-    func file(_ id: String) -> URL? { sync { items.first { $0.view.id == id }?.path } }
+    func file(_ id: String) -> URL? { sync { items.first { !$0.token.isEmpty && $0.token == id }?.path } }
 
     /// Records what the console has downloaded. false stops the transfer.
     func served(_ id: String, _ from: Int64, _ count: Int64) -> Bool {
         sync {
-            guard let it = items.first(where: { $0.view.id == id }), !it.cancelled else { return false }
+            guard let it = items.first(where: { !$0.token.isEmpty && $0.token == id }) else { return false }
             it.coverage.add(from, from + count)
             return true
         }
@@ -151,6 +213,7 @@ public final class SendQueue: @unchecked Sendable {
         sync {
             hold = on
             for it in items where it.view.state.isActive { it.wantPause = on }
+            save()
             lock.broadcast()
         }
     }
@@ -167,8 +230,22 @@ public final class SendQueue: @unchecked Sendable {
         if good.isEmpty && bad.isEmpty { bad.append(Problem("Nie ma tu plików PKG.", "There are no PKG files here.")) }
         // game, then update, then add-ons
         let sorted = good.enumerated().sorted { ($0.element.view.info.kind.rawValue, $0.offset) < ($1.element.view.info.kind.rawValue, $1.offset) }.map(\.element)
-        sync { items += sorted; lock.broadcast() }
-        sorted.forEach { log("Added: \($0.view.file), \($0.view.size) B") }
+        sync {
+            for new in sorted {
+                // The same file again: replaces a finished or stopped entry, and isn't added twice to a waiting one.
+                if !own, let i = items.firstIndex(where: { !$0.own && $0.path?.standardizedFileURL == new.path?.standardizedFileURL }) {
+                    guard items[i].cancelled || [.failed, .done, .held].contains(items[i].view.state) else {
+                        bad.append(Problem("\(new.view.file): ten plik jest już w kolejce.", "\(new.view.file): this file is already in the queue."))
+                        continue
+                    }
+                    items.remove(at: i).cancelled = true
+                }
+                items.append(new)
+                log("Added: \(new.view.file), \(new.view.size) B")
+            }
+            save()
+            lock.broadcast()
+        }
         return bad
     }
 
@@ -204,12 +281,12 @@ public final class SendQueue: @unchecked Sendable {
         it.view.file = Links.name(u)
         it.view.isLink = true
         it.source = u
-        sync { items.append(it); lock.broadcast() }
+        sync { items.append(it); save(); lock.broadcast() }
         log("Added link: \(u.host ?? "")/…/\(Links.name(u))")
     }
 
     private func change(_ id: String, _ f: (Item) -> Void) {
-        sync { if let it = items.first(where: { $0.view.id == id }) { f(it); lock.broadcast() } }
+        sync { if let it = items.first(where: { $0.view.id == id }) { f(it); save(); lock.broadcast() } }
     }
 
     public func pause(_ id: String) { change(id) { if $0.view.state.isActive { $0.wantPause = true } } }
@@ -220,6 +297,7 @@ public final class SendQueue: @unchecked Sendable {
         change(id) {
             guard [.failed, .done, .held].contains($0.view.state) else { return }
             if let u, $0.view.isLink { $0.source = u; $0.view.file = Links.name(u); $0.view.info = PkgInfo(); $0.view.size = 0 }
+            $0.cancelled = false
             SendQueue.reset($0)
         }
     }
@@ -241,7 +319,21 @@ public final class SendQueue: @unchecked Sendable {
             guard let i = items.firstIndex(where: { $0.view.id == id }), items[i].view.state == .waiting,
                   let j = items.firstIndex(where: { $0.view.state == .waiting }), j < i else { return }
             items.insert(items.remove(at: i), at: j)
+            save()
         }
+    }
+
+    /// Stops a download in progress and keeps the package on the list, so it can be sent again.
+    /// Anything else, or a second call, is removed from the list.
+    public func cancel(_ id: String) {
+        let stopping: Bool = sync {
+            guard let it = items.first(where: { $0.view.id == id }), it.view.state.isActive, !it.cancelled else { return false }
+            it.cancelled = true
+            it.view.note = Problem("Przerywam…", "Stopping…")
+            lock.broadcast()
+            return true
+        }
+        if !stopping { remove(id) }
     }
 
     /// Removes from the list. Also stops a download in progress on the PS4.
@@ -251,6 +343,7 @@ public final class SendQueue: @unchecked Sendable {
             let it = items.remove(at: i)
             it.cancelled = true
             if it.own, let p = it.path { try? FileManager.default.removeItem(at: p) }
+            save()
             lock.broadcast()
         }
     }
@@ -286,13 +379,22 @@ public final class SendQueue: @unchecked Sendable {
 
     private func process(_ it: Item, _ c: Console) {
         do {
+            try checkCancel(it)
             if it.path == nil { try prepare(it) }
             guard approve(it, c) else { return }
             try send(it, c)
-            sync { it.view.state = .done; it.view.bytes = it.view.size; it.view.speed = 0; it.view.note = nil }
+            sync { it.view.state = .done; it.view.bytes = it.view.size; it.view.speed = 0; it.view.note = nil; save() }
             log("Downloaded by the PS4: \(it.view.file)")
             finished(it)
         } catch is Cancelled {
+            sync {
+                it.token = ""
+                guard !stopped, items.contains(where: { $0 === it }) else { return }
+                it.cancelled = false
+                it.view.state = .failed; it.view.note = nil; it.view.speed = 0
+                it.view.error = Problem("Wysyłanie przerwane. „Ponów” wyśle plik od początku.", "Sending stopped. Retry sends the file from the beginning.")
+                save()
+            }
             log("Cancelled: \(it.view.file)")
         } catch let p as Problem where p == PS4Client.offline {
             sync {
@@ -302,7 +404,7 @@ public final class SendQueue: @unchecked Sendable {
             }
         } catch {
             let p = error as? Problem ?? Problem("Nieoczekiwany błąd: \(error.localizedDescription)", "Unexpected error: \(error.localizedDescription)")
-            sync { it.view.state = .failed; it.view.error = p; it.view.note = nil; it.view.speed = 0 }
+            sync { it.view.state = .failed; it.view.error = p; it.view.note = nil; it.view.speed = 0; save() }
             log("Error: \(it.view.file): \(p.en)")
             finished(it)
         }
@@ -428,6 +530,7 @@ public final class SendQueue: @unchecked Sendable {
             it.path = target; it.own = true
             it.view.info = info; it.view.size = done; it.view.bytes = 0; it.view.speed = 0; it.samples = []
             it.view.state = .connecting
+            save()
             return false
         }
         if gone { try? fm.removeItem(at: target); throw Cancelled() }
@@ -464,7 +567,9 @@ public final class SendQueue: @unchecked Sendable {
                 throw Problem("Nie można odczytać pliku. Mógł zostać przeniesiony albo jego dysk odłączono.", "The file can't be read. It may have been moved, or its disk disconnected.")
             }
             guard let me = Net.localIP(toward: c.ip) else { throw Problem("Mac nie jest połączony z siecią.", "The Mac isn't connected to a network.") }
-            url = "http://\(me):\(serverPort)/pkg/\(it.view.id).pkg"
+            let token = SendQueue.newID()
+            sync { it.token = token }
+            url = "http://\(me):\(serverPort)/pkg/\(token).pkg"
         } else {
             // the installer on the console requires http
             url = source!.absoluteString.replacingOccurrences(of: "^https://", with: "http://", options: [.regularExpression, .caseInsensitive])
@@ -506,7 +611,12 @@ public final class SendQueue: @unchecked Sendable {
                 if !it.cancelled && !stopped && it.wantPause == paused { lock.wait(until: Date().addingTimeInterval(tick)) }
                 return (it.cancelled, it.wantPause)
             }
-            if cancel { ps4.drop(task); throw Cancelled() }
+            if cancel {
+                // Stop the task on the PS4 first and only then cut its connections, so the installer can clean up.
+                ps4.drop(task)
+                sync { it.token = "" }
+                throw Cancelled()
+            }
             if sync({ stopped }) { throw Cancelled() }
             if want != paused {
                 // The console sometimes ignores the first pause right after a resume, so keep retrying instead of giving up.

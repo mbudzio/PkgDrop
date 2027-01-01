@@ -289,7 +289,7 @@ struct QueueRow: View {
         .accessibilityAddTraits(selected ? .isSelected : [])
         .contextMenu {
             if item.state == .waiting { Button(tr("Wyślij jako następny", "Send next")) { model.act { $0.moveUp(item.id) } } }
-            Button(item.state.isActive ? tr("Anuluj", "Cancel") : tr("Usuń z listy", "Remove from list")) { model.act { $0.remove(item.id) } }
+            Button(item.state.isActive ? tr("Przerwij", "Stop") : tr("Usuń z listy", "Remove from list")) { model.act { $0.cancel(item.id) } }
         }
         .alert(tr("Popraw link", "Fix link"), isPresented: $fixing) {
             TextField("https://", text: $address)
@@ -312,7 +312,7 @@ struct QueueRow: View {
                 } else if item.state != .connecting {
                     icon("pause.fill", tr("Wstrzymaj", "Pause")) { $0.pause(item.id) }
                 }
-                icon("xmark", tr("Anuluj", "Cancel")) { $0.remove(item.id) }
+                icon("xmark", tr("Przerwij", "Stop")) { $0.cancel(item.id) }
             }
             Bar(value: item.fraction)
             HStack(alignment: .firstTextBaseline) {
@@ -358,7 +358,9 @@ struct QueueRow: View {
             case .held:
                 Button(tr("Wyślij mimo to", "Send anyway")) { model.act { $0.sendAnyway(item.id) } }.buttonStyle(Secondary())
                 icon("xmark", tr("Usuń z listy", "Remove from list")) { $0.remove(item.id) }
-            case .done: Text(tr("Wysłano", "Sent")).fontWeight(.medium).foregroundColor(.good)
+            case .done:
+                Text(tr("Wysłano", "Sent")).fontWeight(.medium).foregroundColor(.good)
+                icon("xmark", tr("Usuń z listy", "Remove from list")) { $0.remove(item.id) }
             default:
                 Text(model.held ? tr("Wstrzymany", "Held") : model.items.first { $0.state == .waiting }?.id == item.id ? tr("Następny", "Next") : tr("Czeka", "Waiting")).foregroundColor(.mute)
                 icon("xmark", tr("Usuń z listy", "Remove from list")) { $0.remove(item.id) }

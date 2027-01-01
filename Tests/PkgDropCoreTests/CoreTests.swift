@@ -113,6 +113,71 @@ final class CoreTests: XCTestCase {
         XCTAssertTrue(ps4.with { ps4.calls.contains("stop_task") })
     }
 
+    func testStoppedPackageStaysAndCanBeSentAgain() throws {
+        ps4.delay = 0.05
+        let d = TestPkg.make(size: 2_000_000)
+        queue.add(files: [try file("a.pkg", d)])
+        let id = wait(.sending).id
+        queue.cancel(id)
+        XCTAssertTrue(wait(.failed).error?.en.contains("Sending stopped") ?? false)
+        XCTAssertTrue(ps4.with { ps4.tasks.isEmpty })
+        ps4.delay = 0
+        try queue.retry(id)
+        wait(.done)
+        XCTAssertEqual(ps4.with { ps4.tasks.values.first?.data }, d)
+        queue.cancel(id)
+        XCTAssertTrue(queue.snapshot().isEmpty)
+    }
+
+    func testQueueSurvivesRestart() throws {
+        let a = try file("a.pkg", TestPkg.make(title: "A")), b = try file("b.pkg", TestPkg.make(title: "B"))
+        queue.add(files: [a])
+        wait(.done)
+        queue.holdAll(true)
+        queue.add(files: [b])
+        try queue.add(link: "http://192.168.0.9/c.pkg")
+        queue.stop()
+        let again = SendQueue(folder: queue.folder)
+        XCTAssertEqual(again.snapshot().map(\.title), ["A", "B", "c.pkg"])
+        XCTAssertEqual(again.snapshot().map(\.state), [.done, .waiting, .waiting])
+        XCTAssertTrue(again.isHeld)
+        // after resuming, the restored package is really sent
+        remote.stop()
+        let server = Remote(queue: again)
+        try server.start(ports: [0])
+        again.ps4Port = ps4.server.port; again.tick = 0.05; again.retryDelay = 0.2
+        again.use(Console(name: "Test", ip: "127.0.0.1", firmware: "9.00"))
+        again.start()
+        again.holdAll(false)
+        let end = Date().addingTimeInterval(10)
+        while Date() < end, again.snapshot()[1].state != .done { usleep(20_000) }
+        XCTAssertEqual(again.snapshot()[1].state, .done)
+        XCTAssertNotNil(again.snapshot()[1].info.icon)
+        again.stop(); server.stop()
+    }
+
+    func testInterruptedPackageWaitsAfterRestart() throws {
+        ps4.delay = 0.05
+        queue.add(files: [try file("a.pkg", TestPkg.make(size: 2_000_000))])
+        wait(.sending)
+        queue.stop()
+        usleep(300_000)
+        XCTAssertEqual(SendQueue(folder: queue.folder).snapshot().map(\.state), [.waiting])
+    }
+
+    func testSameFileIsQueuedOnce() throws {
+        let a = try file("a.pkg", TestPkg.make())
+        queue.holdAll(true)
+        XCTAssertEqual(queue.add(files: [a]), [])
+        XCTAssertEqual(queue.add(files: [a]).count, 1)
+        XCTAssertEqual(queue.snapshot().count, 1)
+        queue.holdAll(false)
+        wait(.done)
+        XCTAssertEqual(queue.add(files: [a]), [])
+        XCTAssertEqual(queue.snapshot().count, 1)
+        wait(.done)
+    }
+
     func testDuplicateIsClearedAndSentAgain() throws {
         ps4.duplicateOnce = true
         queue.add(files: [try file("a.pkg", TestPkg.make())])

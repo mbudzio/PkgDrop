@@ -14,7 +14,7 @@ public enum PkgKind: Int, Codable {
     }
 }
 
-public struct PkgInfo: Equatable {
+public struct PkgInfo: Equatable, Codable {
     public var contentID = ""
     public var title = ""
     public var titleID = ""

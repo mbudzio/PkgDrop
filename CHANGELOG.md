@@ -2,6 +2,18 @@
 
 A heading that ends in "(pre-release)" creates a pre-release on GitHub. Removing the marker turns it into a regular release.
 
+## 1.0.9
+
+- The queue is saved: packages stay on the list after quitting or updating PkgDrop,
+  and waiting ones continue when it opens again.
+- Stopping a transfer keeps the package on the list with a Retry button instead of
+  removing it.
+- The same file is no longer queued twice; adding it again replaces a finished or
+  stopped entry.
+- When stopping, PkgDrop first ends the task on the PS4 and only then cuts the
+  connection, so the installer can clean up.
+- Clearer wording in "Test connection".
+
 ## 1.0.8
 
 - A package that was fully downloaded but never installed no longer blocks sending

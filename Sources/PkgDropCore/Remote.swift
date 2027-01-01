@@ -92,7 +92,7 @@ public final class Remote {
             case "/api/resume": queue.resume(id)
             case "/api/retry": try queue.retry(id)
             case "/api/anyway": queue.sendAnyway(id)
-            case "/api/remove": queue.remove(id)
+            case "/api/remove": queue.cancel(id)
             default: c.send(404); return
             }
             json(c, 200, ["ok": true])

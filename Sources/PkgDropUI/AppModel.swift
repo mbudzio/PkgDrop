@@ -211,7 +211,7 @@ public final class AppModel: ObservableObject {
                               : tr("brak odpowiedzi", "no response")))
                 if let mac {
                     let same = net(mac) == net(ip)
-                    out.append((same ? "✓ " : "⚠ ") + tr("Adres Maca dla tej konsoli: \(mac)", "Mac address toward this console: \(mac)"))
+                    out.append((same ? "✓ " : "⚠ ") + tr("Adres IP tego komputera: \(mac)", "This computer's IP address: \(mac)"))
                     if !same { out.append("⚠ " + tr("Mac i PS4 są w różnych podsieciach — konsola może nie pobrać pliku z Maca.",
                                                      "Mac and PS4 are on different subnets — the console may not reach the Mac.")) }
                 } else {
@@ -315,8 +315,8 @@ public final class AppModel: ObservableObject {
         guard let a = active else { return true }
         let q = NSAlert()
         q.messageText = tr("Zakończyć PkgDrop?", "Quit PkgDrop?")
-        q.informativeText = tr("PS4 nadal pobiera „\(a.title)”. Po zamknięciu programu wysyłanie się przerwie.",
-                               "The PS4 is still downloading “\(a.title)”. Quitting stops the transfer.")
+        q.informativeText = tr("PS4 nadal pobiera „\(a.title)”. Zamknięcie programu przerwie wysyłanie. Po ponownym otwarciu zacznie się ono od początku.",
+                               "The PS4 is still downloading “\(a.title)”. Quitting stops the transfer. It starts over when you open PkgDrop again.")
         q.addButton(withTitle: tr("Wysyłaj dalej", "Keep sending"))
         q.addButton(withTitle: tr("Zakończ", "Quit"))
         NSApp.activate(ignoringOtherApps: true)

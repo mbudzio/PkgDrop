@@ -20,7 +20,7 @@ public enum Language: String, Codable, CaseIterable {
 public func tr(_ pl: String, _ en: String) -> String { Language.isPolish ? pl : en }
 
 /// An error with a user-facing description.
-public struct Problem: Error, Equatable {
+public struct Problem: Error, Equatable, Codable {
     public let pl: String
     public let en: String
     public init(_ pl: String, _ en: String) { self.pl = pl; self.en = en }
