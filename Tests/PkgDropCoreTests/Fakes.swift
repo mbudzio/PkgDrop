@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 @testable import PkgDropCore
 
@@ -142,4 +143,40 @@ final class FakePS4 {
             if delay > 0 { Thread.sleep(forTimeInterval: delay) }
         }
     }
+}
+
+/// A small FTP server that answers each command from a list. Commands it doesn't know get a 502.
+final class FakeFTP {
+    let port: UInt16
+    private let fd: Int32
+    private let lock = NSLock()
+    private var seen: [String] = []
+    var commands: [String] { lock.lock(); defer { lock.unlock() }; return seen }
+
+    init(hello: String = "220 FTPS4 Server ready.", _ answers: [String: String]) {
+        fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        var a = Socket.address("127.0.0.1", 0)!
+        var n = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let fd = self.fd
+        withUnsafeMutablePointer(to: &a) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { p in
+            _ = Darwin.bind(fd, p, n); _ = Darwin.listen(fd, 4); _ = getsockname(fd, p, &n)
+        } }
+        port = UInt16(bigEndian: a.sin_port)
+        Thread { [weak self] in
+            while true {
+                let c = Darwin.accept(fd, nil, nil)
+                guard c >= 0 else { return }
+                let s = Socket(fd: c)
+                _ = s.write(Data((hello + "\r\n").utf8))
+                while let d = s.read(1000), !d.isEmpty {
+                    let cmd = String(decoding: d, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                    self?.lock.lock(); self?.seen.append(cmd); self?.lock.unlock()
+                    if cmd == "QUIT" { break }
+                    _ = s.write(Data(((answers[cmd] ?? "502 Sorry, command not implemented. :(") + "\r\n").utf8))
+                }
+            }
+        }.start()
+    }
+
+    deinit { Darwin.shutdown(fd, SHUT_RDWR); Darwin.close(fd) }
 }

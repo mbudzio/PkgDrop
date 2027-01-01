@@ -294,6 +294,7 @@ public final class AppModel: ObservableObject {
             let status = ps4.status()
             let back = status == .ready && idle ? remote.reachable(from: ps4) : nil
             let mac = Net.localIP(toward: ip)
+            let space = FTP.space(ip: ip)
             func net(_ s: String) -> String { s.split(separator: ".").prefix(3).joined(separator: ".") }
             DispatchQueue.main.async {
                 guard let self else { return }
@@ -318,6 +319,18 @@ public final class AppModel: ObservableObject {
                                          "The PS4 didn't reach this computer. In the Mac's settings open Network → Firewall and allow incoming connections for PkgDrop. Also check your VPN and client isolation in the router."))
                 } else if status == .ready {
                     out.append(tr("Pobierania z Maca nie sprawdzono, bo trwa wysyłanie albo serwer lokalny jest wyłączony.", "Downloading from the Mac wasn't checked, because a transfer is running or the local server is off."))
+                }
+                switch space {
+                case .free(let n):
+                    self.free = n
+                    self.freeChecked = Date()
+                    out.append("✓ " + tr("Wolne miejsce na PS4: \(Texts.size(n))", "Free space on the PS4: \(Texts.size(n))"))
+                case .closed:
+                    out.append("⚠ " + tr("Wolnego miejsca nie odczytano, bo serwer FTP w GoldHEN nie odpowiada. Włącz go na PS4: GoldHEN → Server Settings → FTP Server.",
+                                         "Free space wasn't read, because GoldHEN's FTP server isn't responding. Turn it on, on the PS4: GoldHEN → Server Settings → FTP Server."))
+                case .refused(let t):
+                    let t = t.isEmpty ? tr("brak odpowiedzi", "no reply") : t
+                    out.append("⚠ " + tr("Serwer FTP na PS4 nie podał wolnego miejsca. Odpowiedź na AVBL: \(t)", "The PS4's FTP server didn't give the free space. Reply to AVBL: \(t)"))
                 }
                 if status == .silent {
                     out.append(tr("Wróć na PS4 do Remote PKG Installer i zostaw go na ekranie. Jeśli jego log pokazuje błąd sceNetBind, port zajmuje inna aplikacja: uruchom PS4 ponownie i otwórz instalator jako pierwszy.",

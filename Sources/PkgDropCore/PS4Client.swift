@@ -13,6 +13,7 @@ public struct PS4Client {
     public let port: UInt16
     /// How long a fully downloaded task must stand still before it counts as stuck.
     var settle = 20.0
+    var ftpPort = FTP.port
     public init(ip: String, port: UInt16 = PS4Client.defaultPort) { self.ip = ip; self.port = port }
 
     public enum Status { case ready, closed, silent }
@@ -40,8 +41,9 @@ public struct PS4Client {
         var preparing: Int64 = 0, copied: Int64 = 0
     }
 
-    /// Free bytes on the console's internal drive. nil when the installer doesn't say, or says something impossible.
+    /// Free bytes on the console's internal drive, from GoldHEN's FTP server or else the installer. nil when neither gives a possible value.
     public func freeSpace() -> Int64? {
+        if let n = FTP.quietSpace(ip: ip, port: ftpPort) { return n }
         guard let s = Socket.connect(ip, port, timeout: 3) else { return nil }
         defer { s.close() }
         s.setTimeout(5)

@@ -2,6 +2,12 @@
 
 A heading that ends in "(pre-release)" creates a pre-release on GitHub. Removing the marker turns it into a regular release.
 
+## 2.3
+
+- Free space on the PS4 is read from GoldHEN's FTP server (port 2121, AVBL command), if
+  the server is on and supports it. The installer is asked only when FTP doesn't say.
+- "Test connection" shows the free space, or the FTP server's exact reply.
+
 ## 2.2.2
 
 - A pasted link is always visible, in the light and dark theme. Formatting, spaces and
