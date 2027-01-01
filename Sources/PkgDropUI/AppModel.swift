@@ -135,7 +135,7 @@ public final class AppModel: ObservableObject {
         if settings.language != old.language { settings.language.activate() }
         if settings.theme != old.theme { applyTheme() }
         apply()
-        if console?.ip != old.consoles.first(where: { $0.id == old.selected })?.ip { online = false; checked = false; free = nil; freeChecked = .distantPast; lastProbe = .distantPast }
+        if console?.address != old.consoles.first(where: { $0.id == old.selected })?.address { online = false; checked = false; free = nil; freeChecked = .distantPast; lastProbe = .distantPast }
         guard live else { return }
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -158,17 +158,18 @@ public final class AppModel: ObservableObject {
         if active?.state == .sending, active?.note == nil {
             setOnline(true)
             if !checked { checked = true }
-        } else if !probing, Date().timeIntervalSince(lastProbe) > 10, let ip = console?.ip {
+        } else if !probing, Date().timeIntervalSince(lastProbe) > 10, let c = console {
             probing = true
             let wantsFree = Date().timeIntervalSince(freeChecked) > 60
             DispatchQueue.global().async {
-                let ok = Net.isOpen(ip, PS4Client.defaultPort, timeout: 1.5)
-                let space = ok && wantsFree ? PS4Client(ip: ip).freeSpace() : nil
+                let ps4 = PS4Client(ip: c.ip, port: c.port ?? PS4Client.defaultPort)
+                let ok = Net.isOpen(c.ip, ps4.port, timeout: 1.5)
+                let space = ok && wantsFree ? ps4.freeSpace() : nil
                 DispatchQueue.main.async { [weak self] in
                     guard let self else { return }
                     self.probing = false
                     self.lastProbe = Date()
-                    guard self.console?.ip == ip else { return }
+                    guard self.console?.address == c.address else { return }
                     self.setOnline(ok)
                     if !self.checked { self.checked = true }
                     if ok, wantsFree { self.free = space; self.freeChecked = Date() }
@@ -256,6 +257,7 @@ public final class AppModel: ObservableObject {
     func use(found ip: String) {
         var c = console ?? Console(name: "PS4", ip: ip)
         c.ip = ip
+        c.port = nil
         save(c, select: true)
         found = nil
     }
@@ -285,16 +287,18 @@ public final class AppModel: ObservableObject {
         guard let c = console, !c.ip.isEmpty else {
             testResult = tr("Najpierw wybierz konsolę z adresem IP.", "Select a console with an IP first."); return
         }
-        let ip = c.ip
+        let ip = c.ip, port = c.port ?? PS4Client.defaultPort, remote = self.remote, idle = active == nil && serverPort > 0
         testResult = tr("Sprawdzam…", "Checking…")
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let status = PS4Client(ip: ip).status()
+            let ps4 = PS4Client(ip: ip, port: port)
+            let status = ps4.status()
+            let back = status == .ready && idle ? remote.reachable(from: ps4) : nil
             let mac = Net.localIP(toward: ip)
             func net(_ s: String) -> String { s.split(separator: ".").prefix(3).joined(separator: ".") }
             DispatchQueue.main.async {
                 guard let self else { return }
                 var out = [String]()
-                out.append((status == .ready ? "✓ " : "✗ ") + tr("Konsola \(ip):\(PS4Client.defaultPort) — ", "Console \(ip):\(PS4Client.defaultPort) — ")
+                out.append((status == .ready ? "✓ " : "✗ ") + tr("Konsola \(ip):\(String(port)) — ", "Console \(ip):\(String(port)) — ")
                            + (status == .ready ? tr("instalator odpowiada", "installer responding")
                               : status == .silent ? tr("port otwarty, ale instalator nie odpowiada", "port open, but the installer isn't responding")
                               : tr("brak odpowiedzi", "no response")))
@@ -306,6 +310,14 @@ public final class AppModel: ObservableObject {
                 } else {
                     out.append("✗ " + tr("Nie udało się ustalić adresu Maca do tej konsoli — sprawdź kabel/Wi-Fi.",
                                          "Couldn't determine the Mac's address toward this console — check the cable/Wi-Fi."))
+                }
+                if back == true {
+                    out.append("✓ " + tr("PS4 może pobierać pliki z tego komputera", "The PS4 can download files from this computer"))
+                } else if back == false {
+                    out.append("✗ " + tr("PS4 nie dotarła do tego komputera. W ustawieniach Maca otwórz Sieć → Zapora i pozwól PkgDrop na połączenia przychodzące. Sprawdź też VPN i izolację urządzeń w routerze.",
+                                         "The PS4 didn't reach this computer. In the Mac's settings open Network → Firewall and allow incoming connections for PkgDrop. Also check your VPN and client isolation in the router."))
+                } else if status == .ready {
+                    out.append(tr("Pobierania z Maca nie sprawdzono, bo trwa wysyłanie albo serwer lokalny jest wyłączony.", "Downloading from the Mac wasn't checked, because a transfer is running or the local server is off."))
                 }
                 if status == .silent {
                     out.append(tr("Wróć na PS4 do Remote PKG Installer i zostaw go na ekranie. Jeśli jego log pokazuje błąd sceNetBind, port zajmuje inna aplikacja: uruchom PS4 ponownie i otwórz instalator jako pierwszy.",
@@ -353,8 +365,8 @@ public final class AppModel: ObservableObject {
 
     func save(_ c: Console, select: Bool) {
         var s = settings
-        if let i = s.consoles.firstIndex(where: { $0.id == c.id || $0.ip == c.ip }) {
-            s.consoles[i].name = c.name; s.consoles[i].ip = c.ip; s.consoles[i].firmware = c.firmware
+        if let i = s.consoles.firstIndex(where: { $0.id == c.id || $0.address == c.address }) {
+            s.consoles[i].name = c.name; s.consoles[i].ip = c.ip; s.consoles[i].port = c.port; s.consoles[i].firmware = c.firmware
             if select { s.selected = s.consoles[i].id }
         } else {
             s.consoles.append(c)
@@ -406,7 +418,7 @@ public final class AppModel: ObservableObject {
         guard canNotify, i.state == .done ? settings.notifyDone : settings.notifyError else { return }
         let n = UNMutableNotificationContent()
         n.title = i.title
-        n.body = i.state == .done ? tr("Wysłano. PS4 kończy instalację.", "Sent. The PS4 is finishing the installation.") : i.error?.text ?? ""
+        n.body = i.state == .done ? (i.installed ? tr("Zainstalowano na PS4.", "Installed on the PS4.") : tr("Wysłano. Sprawdź instalację na PS4.", "Sent. Check the installation on the PS4.")) : i.error?.text ?? ""
         n.sound = .default
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: n, trigger: nil))
     }

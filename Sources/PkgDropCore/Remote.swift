@@ -25,6 +25,8 @@ public final class Remote {
     /// Called after a phone signs in.
     public var onTokens: (([String]) -> Void)?
     var lockSeconds = 60.0
+    private var probe = ""
+    private var probed = false
 
     public var port: UInt16 { server.port }
 
@@ -46,6 +48,16 @@ public final class Remote {
 
     public static func newPIN() -> String { String(format: "%06d", Int.random(in: 0...999_999)) }
 
+    /// Asks the installer for a file that doesn't exist here. Nothing is installed, but the request shows that the PS4 can reach this Mac.
+    public func reachable(from ps4: PS4Client) -> Bool {
+        guard port > 0, let me = Net.localIP(toward: ps4.ip) else { return false }
+        let id = SendQueue.newID()
+        lock.lock(); probe = id; probed = false; lock.unlock()
+        _ = try? ps4.install(["http://\(me):\(port)/pkg/check\(id).pkg"], timeout: 15)
+        lock.lock(); defer { probe = ""; lock.unlock() }
+        return probed
+    }
+
     private func current() -> (Access, Status) { lock.lock(); defer { lock.unlock() }; return (access, status) }
 
     private func json(_ c: Connection, _ code: Int, _ o: [String: Any], headers: [String: String] = [:]) {
@@ -58,6 +70,11 @@ public final class Remote {
         guard Net.isPrivate(q.client) else { c.keepAlive = false; c.send(403); return }
         // The PS4 appends parameters to the address (?product=...&downloadId=...) that must be ignored
         let path = q.path
+        lock.lock()
+        let isProbe = !probe.isEmpty && path == "/pkg/check\(probe).pkg"
+        if isProbe { probed = true }
+        lock.unlock()
+        if isProbe { c.send(404); return }
         if path.hasPrefix("/pkg/"), path.hasSuffix(".pkg"), q.method == "GET" || q.method == "HEAD" {
             let id = String(path.dropFirst(5).dropLast(4))
             guard let f = queue.file(id) else { c.send(404); return }
@@ -205,6 +222,7 @@ public enum Texts {
     public static func status(_ i: QueueItem) -> String {
         if let e = i.error { return e.text }
         if let n = i.note { return n.text }
+        if i.installing { return tr("PS4 instaluje pakiet", "The PS4 is installing it") }
         let p = "\(Int(i.fraction * 100))%"
         let rest = i.secondsLeft.map { ", " + tr("zostało ", "") + left($0) + tr("", " left") } ?? ""
         switch i.state {
@@ -214,7 +232,7 @@ public enum Texts {
         case .connecting: return tr("Łączy z PS4", "Connecting to the PS4")
         case .sending: return p + rest
         case .paused, .parked: return tr("Wstrzymane, ", "Paused, ") + p
-        case .done: return tr("Wysłano", "Sent")
+        case .done: return i.installed ? tr("Zainstalowano", "Installed") : tr("Wysłano", "Sent")
         case .failed: return tr("Nie wysłano", "Not sent")
         }
     }

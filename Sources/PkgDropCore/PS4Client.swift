@@ -96,7 +96,12 @@ public struct PS4Client {
         throw Problem("PS4 odpowiedziała niezrozumiale: \(s.isEmpty ? "pusta odpowiedź" : s)", "The PS4 sent an unexpected reply: \(s.isEmpty ? "empty reply" : s)")
     }
 
-    func install(_ url: String) throws -> Reply { try call("install", ["type": "direct", "packages": [url]], timeout: 90) }
+    func install(_ urls: [String], timeout: Double = 90) throws -> Reply { try call("install", ["type": "direct", "packages": urls], timeout: timeout) }
+
+    func exists(_ titleID: String) -> Bool {
+        let e = (try? call("is_exists", ["title_id": titleID], timeout: 8))?.json["exists"]
+        return e as? Bool ?? (e as? String == "true")
+    }
 
     func progress(_ task: Int64) throws -> Progress? {
         let r = try call("get_task_progress", ["task_id": task], timeout: 8)

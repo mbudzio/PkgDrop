@@ -6,8 +6,24 @@ public struct Console: Codable, Equatable, Identifiable {
     public var ip: String
     /// The system version typed by the user, e.g. "9.00". May be empty.
     public var firmware: String
-    public init(id: UUID = UUID(), name: String, ip: String, firmware: String = "") {
-        self.id = id; self.name = name; self.ip = ip; self.firmware = firmware
+    /// The installer's port when it isn't the usual 12800.
+    public var port: UInt16?
+    public init(id: UUID = UUID(), name: String, ip: String, firmware: String = "", port: UInt16? = nil) {
+        self.id = id; self.name = name; self.ip = ip; self.firmware = firmware; self.port = port
+    }
+
+    /// "192.168.0.20", or "192.168.0.20:1234" with another port.
+    public var address: String { port.map { "\(ip):\($0)" } ?? ip }
+
+    /// These usually belong to loaders (GoldHEN's BinLoader, elfldr) that run whatever they receive, so a request sent there could crash the console.
+    public static let loaderPorts: Set<UInt16> = [9020, 9021, 9090]
+
+    public static func parse(address: String) -> (ip: String, port: UInt16?)? {
+        let p = address.trimmingCharacters(in: .whitespaces).split(separator: ":", omittingEmptySubsequences: false).map(String.init)
+        guard (1...2).contains(p.count), Net.isPrivate(p[0]) else { return nil }
+        if p.count == 1 { return (p[0], nil) }
+        guard p[1].allSatisfy({ $0.isASCII && $0.isNumber }), let n = UInt16(p[1]), n > 0 else { return nil }
+        return (p[0], n == PS4Client.defaultPort ? nil : n)
     }
 }
 
@@ -37,6 +53,12 @@ public struct QueueItem: Identifiable, Equatable {
     public var finishedAt: Date?
     /// Sent to the Mac from a phone.
     public var fromPhone = false
+    /// Downloaded, and the console is installing it.
+    public var installing = false
+    /// The console confirmed the installation.
+    public var installed = false
+    /// Files that make up the package; more than one when it is split.
+    public var pieces = 1
     public init() {}
 
     public var title: String { info.title.isEmpty ? file : info.title }
@@ -106,6 +128,8 @@ public final class SendQueue: @unchecked Sendable {
     final class Item {
         var view = QueueItem()
         var path: URL?
+        /// The remaining files of a split package, in order.
+        var parts: [URL] = []
         var source: URL?
         var own = false
         var force = false
@@ -134,6 +158,8 @@ public final class SendQueue: @unchecked Sendable {
     var ps4Port = PS4Client.defaultPort
     var tick = 2.0, retryDelay = 5.0, silence = 30.0, stalled = 1800.0, keepOwn = 120.0
     var settle = 20.0
+    /// How long to wait for the console to confirm an installation it says nothing about.
+    var confirmTime = 20.0
 
     private let lock = NSCondition()
     private var items: [Item] = []
@@ -150,6 +176,7 @@ public final class SendQueue: @unchecked Sendable {
             var running: Running?
             var file: String, info: PkgInfo, size: Int64, path: String?, source: String?
             var own: Bool, force: Bool, done: Bool, error: Problem?, finishedAt: Date?
+            var installed: Bool?, parts: [String]?
         }
         var hold = false
         var items: [Entry] = []
@@ -170,7 +197,7 @@ public final class SendQueue: @unchecked Sendable {
             }
             return .init(running: running, file: it.view.file, info: info, size: it.view.size, path: it.path?.path, source: it.source?.absoluteString,
                          own: it.own, force: it.force, done: it.view.state == .done, error: it.view.state == .failed ? it.view.error : nil,
-                         finishedAt: it.view.finishedAt)
+                         finishedAt: it.view.finishedAt, installed: it.view.installed, parts: it.parts.map(\.path))
         }
         let e = JSONEncoder()
         e.outputFormatting = .sortedKeys
@@ -194,6 +221,9 @@ public final class SendQueue: @unchecked Sendable {
             it.source = e.source.flatMap { URL(string: $0) }
             it.view.isLink = it.source != nil
             it.own = e.own; it.force = e.force
+            it.parts = (e.parts ?? []).map { URL(fileURLWithPath: $0) }
+            it.view.pieces = it.parts.count + 1
+            it.view.installed = e.installed ?? false
             it.view.fromPhone = e.own && e.source == nil
             if it.own, let p = it.path, !FileManager.default.fileExists(atPath: p.path) { it.path = nil }
             if e.done { it.view.state = .done; it.view.bytes = e.size; it.view.finishedAt = e.finishedAt }
@@ -249,7 +279,7 @@ public final class SendQueue: @unchecked Sendable {
             lock.broadcast()
             return it.map { ($0.taskIP, $0.task!) }
         }
-        if let (ip, task) = running { _ = PS4Client(ip: ip, port: ps4Port).pause(task, timeout: 3) }
+        if let (ip, task) = running { _ = client(ip).pause(task, timeout: 3) }
     }
 
     @discardableResult
@@ -309,12 +339,23 @@ public final class SendQueue: @unchecked Sendable {
     }
 
     /// The file served to the console.
-    func file(_ id: String) -> URL? { sync { items.first { !$0.token.isEmpty && $0.token == id }?.path } }
+    func file(_ id: String) -> URL? {
+        sync { locate(id).flatMap { it, n in n == 0 ? it.path : n <= it.parts.count ? it.parts[n - 1] : nil } }
+    }
+
+    /// The package and part number behind "token" or "token_2". Call with the lock held.
+    private func locate(_ id: String) -> (Item, Int)? {
+        let p = id.split(separator: "_", maxSplits: 1).map(String.init)
+        guard let t = p.first, let it = items.first(where: { !$0.token.isEmpty && $0.token == t }) else { return nil }
+        guard p.count == 2 else { return (it, 0) }
+        return Int(p[1]).flatMap { $0 > 0 ? (it, $0) : nil }
+    }
 
     /// Records what the console has downloaded. false stops the transfer.
     func served(_ id: String, _ from: Int64, _ count: Int64) -> Bool {
         sync {
-            guard let it = items.first(where: { !$0.token.isEmpty && $0.token == id }) else { return false }
+            guard let (it, part) = locate(id), let path = it.path, part <= it.parts.count else { return false }
+            let from = from + ([path] + it.parts).prefix(part).reduce(0) { $0 + SendQueue.size($1) }
             it.coverage.add(from, from + count)
             return true
         }
@@ -337,8 +378,12 @@ public final class SendQueue: @unchecked Sendable {
     @discardableResult
     public func add(files: [URL], own: Bool = false) -> [Problem] {
         var bad: [Problem] = [], good: [Item] = []
+        var split = Set<String>()
         for f in files.flatMap(SendQueue.expand) {
-            do { good.append(try make(file: f, own: own)) } catch let p as Problem {
+            let all = own ? [f] : SendQueue.pieces(f)
+            // adding any or every part of a split package adds it once
+            if all.count > 1, !split.insert(all[0].path).inserted { continue }
+            do { good.append(try make(file: all[0], own: own, parts: Array(all.dropFirst()))) } catch let p as Problem {
                 bad.append(Problem("\(f.lastPathComponent): \(p.pl)", "\(f.lastPathComponent): \(p.en)"))
             } catch { bad.append(PkgReader.notPackage) }
         }
@@ -371,7 +416,24 @@ public final class SendQueue: @unchecked Sendable {
         return all.filter { $0.pathExtension.lowercased() == "pkg" }.sorted { $0.path < $1.path }
     }
 
-    private func make(file f: URL, own: Bool) throws -> Item {
+    /// All files of a split package (name_0.pkg, name_1.pkg, …) when `f` is one of them, otherwise just `f`.
+    /// Only the first part starts with a package header, which tells them from separate packages with numbered names.
+    static func pieces(_ f: URL) -> [URL] {
+        guard let m = f.lastPathComponent.range(of: "_[0-9]{1,3}\\.pkg$", options: [.regularExpression, .caseInsensitive]) else { return [f] }
+        let base = String(f.lastPathComponent[..<m.lowerBound]), ext = f.pathExtension, dir = f.deletingLastPathComponent()
+        func part(_ n: Int) -> URL { dir.appendingPathComponent("\(base)_\(n).\(ext)") }
+        func header(_ u: URL) -> Bool? {
+            guard let h = try? FileHandle(forReadingFrom: u) else { return nil }
+            defer { try? h.close() }
+            return (try? h.read(upToCount: 4)) == PkgReader.magic
+        }
+        guard header(part(0)) == true else { return [f] }
+        var all = [part(0)]
+        while header(part(all.count)) == false { all.append(part(all.count)) }
+        return all.contains { $0.lastPathComponent == f.lastPathComponent } ? all : [f]
+    }
+
+    private func make(file f: URL, own: Bool, parts: [URL] = []) throws -> Item {
         if f.lastPathComponent.hasPrefix("._") {
             throw Problem("To plik pomocniczy macOS, a nie pakiet.", "This is a macOS helper file, not a package.")
         }
@@ -380,8 +442,10 @@ public final class SendQueue: @unchecked Sendable {
         it.view.id = SendQueue.newID()
         it.view.file = f.lastPathComponent
         it.view.info = info
-        it.view.size = SendQueue.size(f)
+        it.view.size = ([f] + parts).reduce(0) { $0 + SendQueue.size($1) }
         it.path = f
+        it.parts = parts
+        it.view.pieces = parts.count + 1
         it.own = own
         it.view.fromPhone = own
         return it
@@ -453,6 +517,7 @@ public final class SendQueue: @unchecked Sendable {
         it.view.state = .waiting
         it.view.error = nil; it.view.note = nil; it.view.bytes = 0; it.view.speed = 0
         it.confirmed = 0; it.coverage = Coverage(); it.samples = []; it.wantPause = false; it.skip = false; it.task = nil; it.view.finishedAt = nil
+        it.view.installing = false; it.view.installed = false
     }
 
     /// Moves the package to the front of the queue.
@@ -485,7 +550,7 @@ public final class SendQueue: @unchecked Sendable {
             let it = items.remove(at: i)
             it.cancelled = true
             if it.view.state == .parked, let t = it.task {
-                let ps4 = PS4Client(ip: it.taskIP, port: ps4Port)
+                let ps4 = client(it.taskIP)
                 DispatchQueue.global().async { ps4.drop(t) }
             }
             if it.own, let p = it.path { try? FileManager.default.removeItem(at: p) }
@@ -528,8 +593,8 @@ public final class SendQueue: @unchecked Sendable {
         do {
             try checkCancel(it)
             if sync({ it.rejoin }) {
-                let ps4 = PS4Client(ip: c.ip, port: ps4Port)
-                if let task = sync({ it.taskIP == c.ip ? it.task : nil }), try rejoin(it, ps4, task) {
+                let ps4 = client(c.address)
+                if let task = sync({ it.taskIP == c.address ? it.task : nil }), try rejoin(it, ps4, task) {
                     sync { it.rejoin = false; it.samples = []; it.view.state = .sending; it.view.note = nil }
                     log("Continuing: \(it.view.file), task \(task)")
                     try watch(it, ps4, task, link: it.path == nil)
@@ -539,9 +604,9 @@ public final class SendQueue: @unchecked Sendable {
                     log("The PS4 no longer has the task: \(it.view.file)")
                     return
                 }
-            } else if let task = sync({ it.taskIP == c.ip ? it.task : nil }) {
+            } else if let task = sync({ it.taskIP == c.address ? it.task : nil }) {
                 // parked earlier: the PS4 still has the task, so continue it
-                try watch(it, PS4Client(ip: c.ip, port: ps4Port), task, link: it.path == nil, paused: true)
+                try watch(it, client(c.address), task, link: it.path == nil, paused: true)
             } else {
                 if it.path == nil { try prepare(it) }
                 // a link shows what it is only now, and its game may still be waiting
@@ -555,8 +620,9 @@ public final class SendQueue: @unchecked Sendable {
                 guard approve(it, c) else { return }
                 try send(it, c)
             }
-            sync { it.view.state = .done; it.view.bytes = it.view.size; it.view.speed = 0; it.view.note = nil; it.view.finishedAt = Date(); it.task = nil; save() }
-            log("Downloaded by the PS4: \(it.view.file)")
+            let installed = try confirmInstall(it, client(c.address))
+            sync { it.view.installing = false; it.view.installed = installed; it.view.state = .done; it.view.bytes = it.view.size; it.view.speed = 0; it.view.note = nil; it.view.finishedAt = Date(); it.task = nil; save() }
+            log((installed ? "Installed on the PS4: " : "Downloaded by the PS4, installation not confirmed: ") + it.view.file)
             finished(it)
         } catch is Parked {
             sync { it.view.state = .parked; it.view.speed = 0; it.view.note = nil; it.skip = false; save() }
@@ -580,10 +646,46 @@ public final class SendQueue: @unchecked Sendable {
             }
         } catch {
             let p = error as? Problem ?? Problem("Nieoczekiwany błąd: \(error.localizedDescription)", "Unexpected error: \(error.localizedDescription)")
-            sync { it.view.state = .failed; it.view.error = p; it.view.note = nil; it.view.speed = 0; it.task = nil; save() }
+            sync { it.view.state = .failed; it.view.error = p; it.view.note = nil; it.view.speed = 0; it.view.installing = false; it.task = nil; save() }
             log("Error: \(it.view.file): \(p.en)")
             finished(it)
         }
+    }
+
+    /// Call with an address as in Console.address.
+    private func client(_ address: String) -> PS4Client {
+        let p = address.split(separator: ":").map(String.init)
+        return PS4Client(ip: p.first ?? "", port: p.count == 2 ? UInt16(p[1]) ?? ps4Port : ps4Port)
+    }
+
+    /// After the download: waits until the console reports the installation. false when it doesn't say.
+    private func confirmInstall(_ it: Item, _ ps4: PS4Client) throws -> Bool {
+        guard let task = sync({ () -> Int64? in
+            it.view.installing = true; it.view.bytes = it.view.size; it.view.speed = 0; it.view.note = nil
+            return it.task
+        }) else { return false }
+        var last: PS4Client.Progress?, moved = Date()
+        while !sync({ it.cancelled || stopped }) {
+            var copied: Int64 = 0
+            do {
+                // The system drops a task once it is finished.
+                guard let p = try ps4.progress(task) else { return true }
+                if p.error != 0 {
+                    ps4.drop(task)
+                    throw PS4Client.stopped(p.error, link: it.path == nil)
+                }
+                if p.copied >= 100 { return true }
+                copied = p.copied
+                if p != last { last = p; moved = Date() }
+            } catch let e as Problem where e == PS4Client.offline {}
+            if Date().timeIntervalSince(moved) > (copied > 0 ? max(confirmTime, 600) : confirmTime) {
+                // For a game it is enough that it is there now. An update or add-on can't be told from its game.
+                let i = sync { it.view.info }
+                return [.game, .app].contains(i.kind) && !i.titleID.isEmpty && ps4.exists(i.titleID)
+            }
+            sync { if !it.cancelled, !stopped { lock.wait(until: Date().addingTimeInterval(tick)) } }
+        }
+        return false
     }
 
     /// Resumes a task from before PkgDrop was closed. false when the PS4 no longer has it or can't continue it.
@@ -615,7 +717,7 @@ public final class SendQueue: @unchecked Sendable {
 
     /// Checks the system version and completeness. false when the user must be asked.
     private func approve(_ it: Item, _ c: Console) -> Bool {
-        let space = sync({ it.force }) ? nil : PS4Client(ip: c.ip, port: ps4Port).freeSpace()
+        let space = sync({ it.force }) ? nil : client(c.address).freeSpace()
         return sync {
             guard !it.force else { return true }
             let i = it.view.info
@@ -756,24 +858,25 @@ public final class SendQueue: @unchecked Sendable {
 
     private func send(_ it: Item, _ c: Console) throws {
         try checkCancel(it)
-        var ps4 = PS4Client(ip: c.ip, port: ps4Port)
+        var ps4 = client(c.address)
         ps4.settle = settle
         let path = sync { it.path }, source = sync { it.source }
-        let url: String
+        let urls: [String]
         if let path {
-            guard FileManager.default.isReadableFile(atPath: path.path) else {
+            let parts = sync { it.parts }
+            guard ([path] + parts).allSatisfy({ FileManager.default.isReadableFile(atPath: $0.path) }) else {
                 throw Problem("Nie można odczytać pliku. Mógł zostać przeniesiony albo jego dysk odłączono.", "The file can't be read. It may have been moved, or its disk disconnected.")
             }
             guard let me = Net.localIP(toward: c.ip) else { throw Problem("Mac nie jest połączony z siecią.", "The Mac isn't connected to a network.") }
             let token = SendQueue.newID()
             sync { it.token = token }
-            url = "http://\(me):\(serverPort)/pkg/\(token).pkg"
+            urls = (0...parts.count).map { "http://\(me):\(serverPort)/pkg/\(token)\($0 == 0 ? "" : "_\($0)").pkg" }
         } else {
             // the installer on the console requires http
-            url = source!.absoluteString.replacingOccurrences(of: "^https://", with: "http://", options: [.regularExpression, .caseInsensitive])
+            urls = [source!.absoluteString.replacingOccurrences(of: "^https://", with: "http://", options: [.regularExpression, .caseInsensitive])]
         }
         sync { it.view.state = .connecting; it.view.note = nil }
-        var r = try ps4.install(url)
+        var r = try ps4.install(urls)
         // A duplicate task, or a leftover partial file from an interrupted send, blocks
         // a new task. Clear the old one for this package and try once more.
         if let c = r.code, c == PS4Client.duplicate || c == PS4Client.leftover {
@@ -781,7 +884,7 @@ public final class SendQueue: @unchecked Sendable {
             let cleared = try ps4.clearDuplicate(contentID: it.view.info.contentID)
             sync { it.view.note = nil }
             try checkCancel(it)
-            if cleared { r = try ps4.install(url) }
+            if cleared { r = try ps4.install(urls) }
         }
         guard r.ok else {
             if path == nil, r.code == nil {
@@ -797,7 +900,7 @@ public final class SendQueue: @unchecked Sendable {
         log("The PS4 accepted task \(task): \(it.view.file)")
         sync {
             it.view.state = .sending
-            it.task = task; it.taskIP = c.ip
+            it.task = task; it.taskIP = c.address
             if it.view.info.title.isEmpty, let t = r.json["title"] as? String { it.view.info.title = t }
         }
         try watch(it, ps4, task, link: path == nil)

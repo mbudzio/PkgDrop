@@ -105,7 +105,7 @@ struct Sidebar: View {
             VStack(alignment: .leading, spacing: 0) {
                 Text(model.console?.name ?? tr("Brak konsoli", "No console")).fontWeight(.semibold).lineLimit(1)
                 HStack(spacing: 6) {
-                    if let c = model.console { Text(c.ip).monospacedDigit().foregroundColor(.mute).lineLimit(1) }
+                    if let c = model.console { Text(c.address).monospacedDigit().foregroundColor(.mute).lineLimit(1) }
                     Spacer(minLength: 0)
                     Button(tr("Zarządzaj", "Manage")) { model.manageConsoles() }.buttonStyle(Plain())
                 }
@@ -243,7 +243,7 @@ struct ConsoleMenu: View {
         Menu {
             ForEach(model.settings.consoles) { c in
                 Button { model.settings.selected = c.id } label: {
-                    if c.id == model.console?.id { Label("\(c.name) (\(c.ip))", systemImage: "checkmark") } else { Text("\(c.name) (\(c.ip))") }
+                    if c.id == model.console?.id { Label("\(c.name) (\(c.address))", systemImage: "checkmark") } else { Text("\(c.name) (\(c.address))") }
                 }
             }
             Divider()
@@ -252,7 +252,7 @@ struct ConsoleMenu: View {
             HStack(spacing: 7) {
                 Image(systemName: "gamecontroller.fill").foregroundColor(.mute)
                 if let c = model.console {
-                    Text("\(c.name) (\(c.ip))").fontWeight(.medium).monospacedDigit().lineLimit(1).truncationMode(.middle)
+                    Text("\(c.name) (\(c.address))").fontWeight(.medium).monospacedDigit().lineLimit(1).truncationMode(.middle)
                     Text("•").foregroundColor(.mute)
                     Text(model.online ? tr("połączona", "connected") : model.checked ? tr("nie odpowiada", "not responding") : tr("sprawdzam…", "checking…"))
                         .foregroundColor(model.online ? .goodText : model.checked ? .warnText : .mute).fixedSize()

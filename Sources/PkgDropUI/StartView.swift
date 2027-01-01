@@ -136,9 +136,9 @@ struct StartView: View {
     private func join() {
         let ip = address.isEmpty ? chosen : address.trimmingCharacters(in: .whitespaces)
         error = ConsoleCheck.problem(ip: ip, firmware: firmware)
-        guard error == nil else { return }
+        guard error == nil, let a = Console.parse(address: ip) else { return }
         let n = (names[ip] ?? "PS4").trimmingCharacters(in: .whitespaces)
-        model.save(Console(name: n.isEmpty ? "PS4" : n, ip: ip, firmware: ConsoleCheck.clean(firmware)), select: true)
+        model.save(Console(name: n.isEmpty ? "PS4" : n, ip: a.ip, firmware: ConsoleCheck.clean(firmware), port: a.port), select: true)
         step = 2
     }
 
@@ -169,7 +169,11 @@ struct StartView: View {
 
 enum ConsoleCheck {
     static func problem(ip: String, firmware: String) -> String? {
-        if !Net.isPrivate(ip) { return tr("Adres powinien wyglądać tak: 192.168.0.20", "The address should look like this: 192.168.0.20") }
+        guard let a = Console.parse(address: ip) else { return tr("Adres powinien wyglądać tak: 192.168.0.20", "The address should look like this: 192.168.0.20") }
+        if let p = a.port, Console.loaderPorts.contains(p) {
+            return tr("Port \(String(p)) zwykle należy do GoldHEN BinLoader, który uruchamia wszystko, co dostanie. Zapytanie mogłoby zawiesić PS4, więc PkgDrop go nie używa.",
+                      "Port \(String(p)) usually belongs to GoldHEN's BinLoader, which runs anything it receives. A request could crash the PS4, so PkgDrop doesn't use it.")
+        }
         if !firmware.trimmingCharacters(in: .whitespaces).isEmpty, Firmware.number(firmware) == nil { return tr("Wersja systemu powinna wyglądać tak: 9.00", "The system version should look like this: 9.00") }
         return nil
     }

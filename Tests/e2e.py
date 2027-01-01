@@ -39,7 +39,7 @@ class PS4(http.server.BaseHTTPRequestHandler):
             threading.Thread(target=self.pull, args=(url, total), daemon=True).start()
             r = '{ "status": "success", "task_id": 134, "title": "Test" }'
         elif cmd == "get_task_progress":
-            r = '{ "status": "success", "error": 0, "length_total": 0x%X, "transferred_total": 0x%X }' % (got["total"], len(got["data"]))
+            r = '{ "status": "success", "error": 0, "length_total": 0x%X, "transferred_total": 0x%X, "local_copy_percent": %d }' % (got["total"], len(got["data"]), 100 if len(got["data"]) >= got["total"] else 0)
         self.send_response(200); self.send_header("Content-Length", str(len(r))); self.end_headers(); self.wfile.write(r.encode())
 
     @staticmethod

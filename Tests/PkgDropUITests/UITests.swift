@@ -171,6 +171,8 @@ final class UITests: XCTestCase {
         XCTAssertNil(ConsoleCheck.problem(ip: "192.168.0.20", firmware: ""))
         XCTAssertNotNil(ConsoleCheck.problem(ip: "8.8.8.8", firmware: ""))
         XCTAssertNotNil(ConsoleCheck.problem(ip: "192.168.0.300", firmware: ""))
+        XCTAssertNil(ConsoleCheck.problem(ip: "192.168.0.20:1234", firmware: ""))
+        XCTAssertNotNil(ConsoleCheck.problem(ip: "192.168.0.20:9090", firmware: ""))
         XCTAssertNotNil(ConsoleCheck.problem(ip: "192.168.0.20", firmware: "x"))
         XCTAssertEqual(ConsoleCheck.clean("9"), "")
         XCTAssertEqual(ConsoleCheck.clean("9.0"), "9.00")

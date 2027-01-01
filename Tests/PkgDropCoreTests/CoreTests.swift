@@ -13,7 +13,7 @@ final class CoreTests: XCTestCase {
         ps4 = try FakePS4()
         queue = SendQueue(folder: dir.appendingPathComponent("kopie"))
         queue.ps4Port = ps4.server.port
-        queue.tick = 0.05; queue.retryDelay = 0.2; queue.silence = 0.5; queue.keepOwn = 0.1; queue.settle = 0.5
+        queue.tick = 0.05; queue.retryDelay = 0.2; queue.silence = 0.5; queue.keepOwn = 0.1; queue.settle = 0.5; queue.confirmTime = 0.2
         remote = Remote(queue: queue)
         try remote.start(ports: [0])
         queue.use(Console(name: "Test", ip: "127.0.0.1", firmware: "9.00"))
@@ -249,7 +249,7 @@ final class CoreTests: XCTestCase {
         remote.stop()
         let server = Remote(queue: again)
         try server.start(ports: [0])
-        again.ps4Port = ps4.server.port; again.tick = 0.05; again.retryDelay = 0.2
+        again.ps4Port = ps4.server.port; again.tick = 0.05; again.retryDelay = 0.2; again.confirmTime = 0.2
         again.use(Console(name: "Test", ip: "127.0.0.1", firmware: "9.00"))
         again.start()
         again.holdAll(false)
@@ -269,6 +269,91 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(SendQueue(folder: queue.folder).snapshot().map(\.state), [.waiting])
     }
 
+    func testInstallationIsConfirmed() throws {
+        ps4.finish = .copy
+        queue.confirmTime = 5
+        queue.add(files: [try file("a.pkg", TestPkg.make())])
+        let end = Date().addingTimeInterval(5)
+        while Date() < end, !queue.snapshot()[0].installing { usleep(5_000) }
+        XCTAssertTrue(queue.snapshot()[0].installing)
+        XCTAssertTrue(wait(.done).installed)
+    }
+
+    func testFinishedTaskThatLeavesThePS4IsInstalled() throws {
+        ps4.finish = .leave
+        queue.confirmTime = 5
+        queue.add(files: [try file("a.pkg", TestPkg.make())])
+        XCTAssertTrue(wait(.done).installed)
+    }
+
+    func testUnconfirmedInstallationIsOnlySent() throws {
+        queue.add(files: [try file("a.pkg", TestPkg.make())])
+        XCTAssertFalse(wait(.done).installed)
+        ps4.with { ps4.existing = ["ABCD12345"] }
+        queue.clearFinished()
+        queue.add(files: [try file("b.pkg", TestPkg.make())])
+        XCTAssertTrue(wait(.done).installed)
+        queue.clearFinished()
+        queue.add(files: [try file("p.pkg", TestPkg.make(cat: "gp"))])
+        XCTAssertFalse(wait(.done).installed)
+    }
+
+    func testInstallationErrorIsReported() throws {
+        ps4.finish = .fail
+        queue.confirmTime = 5
+        queue.add(files: [try file("a.pkg", TestPkg.make())])
+        XCTAssertNotNil(wait(.failed).error)
+    }
+
+    func testSplitPackage() throws {
+        let d = TestPkg.make(size: 1_000_000)
+        let a = try file("Gra_0.pkg", d.prefix(400_000)), b = try file("Gra_1.pkg", d.subdata(in: 400_000..<800_000)), c = try file("Gra_2.pkg", d.subdata(in: 800_000..<1_000_000))
+        queue.holdAll(true)
+        XCTAssertEqual(queue.add(files: [b, a, c]), [])
+        XCTAssertEqual(queue.snapshot().count, 1)
+        XCTAssertEqual(queue.snapshot()[0].pieces, 3)
+        XCTAssertEqual(queue.snapshot()[0].size, 1_000_000)
+        XCTAssertEqual(SendQueue(folder: queue.folder).snapshot()[0].pieces, 3)
+        queue.holdAll(false)
+        wait(.done)
+        XCTAssertEqual(ps4.with { ps4.tasks.values.first?.data }, d)
+        // packages that only have numbered names stay separate
+        let x = try file("Inna_0.pkg", TestPkg.make(id: "AAAA00001")), y = try file("Inna_1.pkg", TestPkg.make(id: "BBBB00001"))
+        XCTAssertEqual(SendQueue.pieces(x), [x])
+        XCTAssertEqual(SendQueue.pieces(y), [y])
+    }
+
+    func testSplitPackageWithAMissingPart() throws {
+        let d = TestPkg.make(size: 1_000_000)
+        queue.add(files: [try file("Gra_0.pkg", d.prefix(400_000))])
+        XCTAssertTrue(wait(.held).error?.en.contains("incomplete") ?? false)
+    }
+
+    func testThePS4CanReachTheMac() throws {
+        let client = PS4Client(ip: "127.0.0.1", port: ps4.server.port)
+        XCTAssertTrue(remote.reachable(from: client))
+        XCTAssertTrue(ps4.with { ps4.tasks.isEmpty })
+        ps4.installReply = "{ \"status\": \"fail\", \"error\": \"x\" }"
+        XCTAssertFalse(remote.reachable(from: client))
+    }
+
+    func testConsoleAddress() {
+        XCTAssertEqual(Console.parse(address: " 192.168.1.2 ")?.ip, "192.168.1.2")
+        XCTAssertNil(Console.parse(address: "192.168.1.2")?.port)
+        XCTAssertNil(Console.parse(address: "192.168.1.2:12800")?.port)
+        XCTAssertEqual(Console.parse(address: "192.168.1.2:1234")?.port, 1234)
+        for bad in ["8.8.8.8", "192.168.1.2:", "192.168.1.2:0", "192.168.1.2:99999", "192.168.1.2:12:3", "abc"] { XCTAssertNil(Console.parse(address: bad), bad) }
+        let old = #"{"id":"6F9619FF-8B86-D011-B42D-00C04FC964FF","name":"PS4","ip":"192.168.1.2","firmware":""}"#
+        XCTAssertEqual(try? JSONDecoder().decode(Console.self, from: Data(old.utf8)).address, "192.168.1.2")
+    }
+
+    func testAnotherPort() throws {
+        queue.ps4Port = 1
+        queue.use(Console(name: "Test", ip: "127.0.0.1", firmware: "9.00", port: ps4.server.port))
+        queue.add(files: [try file("a.pkg", TestPkg.make())])
+        wait(.done)
+    }
+
     /// Sends part of a package, closes PkgDrop, runs `between` and opens it again.
     private func reopen(_ d: Data, between: (Int) -> Void = { _ in }) throws -> (SendQueue, Remote) {
         ps4.delay = 0.05
@@ -284,7 +369,7 @@ final class CoreTests: XCTestCase {
         ps4.delay = 0
         let again = SendQueue(folder: queue.folder), server = Remote(queue: again)
         try server.start(ports: [port])
-        again.ps4Port = ps4.server.port; again.tick = 0.05; again.retryDelay = 0.2; again.settle = 0.5
+        again.ps4Port = ps4.server.port; again.tick = 0.05; again.retryDelay = 0.2; again.settle = 0.5; again.confirmTime = 0.2
         XCTAssertGreaterThan(again.snapshot()[0].bytes, 0)
         again.use(Console(name: "Test", ip: "127.0.0.1", firmware: "9.00"))
         again.start()

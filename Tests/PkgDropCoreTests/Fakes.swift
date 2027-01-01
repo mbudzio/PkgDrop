@@ -36,7 +36,11 @@ enum TestPkg {
 
 /// Udaje Remote Package Installer: pobiera pakiet z podanego adresu, fragmentami i z dopisanymi parametrami.
 final class FakePS4 {
-    struct Task { var url = ""; var data = Data(); var total = 0; var paused = false; var gone = false; var error = 0; var cid = ""; var installing = false; var copied = 0 }
+    /// What happens to a task once it is downloaded.
+    enum Finish { case stay, copy, leave, fail }
+    var finish = Finish.stay
+    var existing: Set<String> = []
+    struct Task { var url = ""; var more: [String] = []; var sizes: [Int] = []; var data = Data(); var total = 0; var paused = false; var gone = false; var error = 0; var cid = ""; var installing = false; var copied = 0 }
     var server: HTTPServer!
     let lock = NSLock()
     var tasks: [Int: Task] = [:]
@@ -78,19 +82,30 @@ final class FakePS4 {
             guard st == 206, let info = try? PkgReader.read({ a, n in head.count >= Int(a) + n ? head.subdata(in: Int(a)..<Int(a) + n) : nil }) else {
                 return say("{ \"status\": \"fail\", \"error\": \"Unable to set up prerequisites for package '\(url)'.\" }\n")
             }
-            let t: Int = with { next += 1; tasks[next] = Task(url: url, total: Int(info.declaredSize), cid: info.contentID); return next }
+            let t: Int = with { next += 1; tasks[next] = Task(url: url, more: Array(((o["packages"] as? [String]) ?? []).dropFirst()), total: Int(info.declaredSize), cid: info.contentID); return next }
             Thread { [weak self] in self?.download(t) }.start()
             say("{ \"status\": \"success\", \"task_id\": \(t), \"title\": \"\(info.title)\" }\n")
         case "get_task_progress":
             if with({ muteProgress }) { c.socket.shutdown(); return }
             guard let t = with({ () -> Task? in
                 if tasks[id]?.installing == true { tasks[id]?.copied += 1 }
+                if let t = tasks[id], t.total > 0, t.data.count >= t.total {
+                    switch finish {
+                    case .stay: break
+                    case .copy: tasks[id]?.copied = min(100, t.copied + 20)
+                    case .leave: tasks[id]?.copied += 1; if t.copied > 2 { tasks[id] = nil }
+                    case .fail: tasks[id]?.error = 5
+                    }
+                }
                 return tasks[id]
             }) else { return say("{ \"status\": \"fail\", \"error_code\": 0x80990010 }\n") }
             say(String(format: "{ \"status\": \"success\", \"bits\": 0x0, \"error\": %d, \"length\": 0x%X, \"transferred\": 0x%X, \"length_total\": 0x%X, \"transferred_total\": 0x%X, \"num_index\": 0, \"rest_sec\": 1, \"local_copy_percent\": %d }\n", t.error, t.total, t.data.count, t.total, t.data.count, t.copied))
         case "v2/storage":
             guard let s = with({ space }) else { c.send(404); return }
             say("{\"status\":\"success\",\"data\":{\"free\":\(s.free),\"total\":\(s.total)}}")
+        case "is_exists":
+            let t = o["title_id"] as? String ?? ""
+            say("{ \"status\": \"success\", \"exists\": \"\(with { existing.contains(t) })\" }")
         case "find_task": say("{ \"status\": \"success\", \"task_id\": 77 }")
         case "pause_task": with { tasks[id]?.paused = true }; say(ok)
         case "resume_task":
@@ -106,8 +121,21 @@ final class FakePS4 {
         while let t = with({ tasks[id] }), t.data.count < t.total, t.error == 0 {
             if t.paused { usleep(20_000); continue }
             with { maxActive = max(maxActive, tasks.values.filter { $0.data.count < $0.total && $0.error == 0 }.count) }
-            let a = t.data.count, b = min(a + piece, t.total) - 1
-            let (st, d) = FakePS4.get(t.url + "?product=0123&downloadId=00000\(id)&du=000", a, b)
+            // the parts of a split package follow each other
+            let urls = [t.url] + t.more, done = t.sizes.reduce(0, +)
+            if t.sizes.count < urls.count, t.sizes.isEmpty || t.data.count == done {
+                var n = 0
+                _ = Web.get(URL(string: urls[t.sizes.count])!, headers: ["Range": "bytes=0-0"], head: { r in
+                    n = Int(r.value(forHTTPHeaderField: "Content-Range")?.split(separator: "/").last ?? "") ?? 0
+                    return true
+                }) { _ in true }
+                guard n > 0 else { with { tasks[id]?.error = -2137452540 }; continue }
+                with { tasks[id]?.sizes.append(n) }
+                continue
+            }
+            let at = t.sizes.count - 1, start = done - t.sizes[at]
+            let a = t.data.count - start, b = min(a + piece, t.sizes[at]) - 1
+            let (st, d) = FakePS4.get(urls[at] + "?product=0123&downloadId=00000\(id)&du=000", a, b)
             with {
                 if st == 206 { tasks[id]?.data.append(d) } else { tasks[id]?.error = -2137452540 }
             }

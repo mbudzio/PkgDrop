@@ -240,7 +240,7 @@ struct ConsolesPage: View {
                     .buttonStyle(.plain).accessibilityLabel(Text(tr("Wysyłaj na \(c.name)", "Send to \(c.name)"))).accessibilityAddTraits(on ? .isSelected : [])
                     VStack(alignment: .leading, spacing: 2) {
                         Text(c.name).fontWeight(.semibold)
-                        Text(c.ip + (c.firmware.isEmpty ? "" : tr(", system ", ", system ") + c.firmware)).monospacedDigit().foregroundColor(.mute)
+                        Text(c.address + (c.firmware.isEmpty ? "" : tr(", system ", ", system ") + c.firmware)).monospacedDigit().foregroundColor(.mute)
                     }
                     Spacer()
                     Button(tr("Edytuj", "Edit")) { editing = c }.buttonStyle(Secondary())
@@ -277,14 +277,22 @@ struct ConsolesPage: View {
 struct ConsoleForm: View {
     @ObservedObject var model: AppModel
     @State var console: Console
+    @State private var address: String
     @State private var error: String?
     @Environment(\.dismiss) private var dismiss
+
+    init(model: AppModel, console: Console) {
+        self.model = model
+        _console = State(initialValue: console)
+        _address = State(initialValue: console.ip.isEmpty ? "" : console.address)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text(tr("Konsola", "Console")).font(.system(size: 20, weight: .bold))
             field(tr("Nazwa", "Name"), "PS4", $console.name)
-            field(tr("Adres IP", "IP address"), "192.168.0.20", $console.ip)
+            field(tr("Adres IP", "IP address"), "192.168.0.20", $address)
+            Text(tr("Jeśli instalator używa innego portu niż 12800, dopisz go: 192.168.0.20:1234", "If the installer uses a port other than 12800, add it: 192.168.0.20:1234")).font(.system(size: 12)).foregroundColor(.mute).fixedSize(horizontal: false, vertical: true)
             field(tr("Wersja systemu (opcjonalnie)", "System version (optional)"), "9.00", $console.firmware)
             if let error { Text(error).foregroundColor(.bad) }
             HStack {
@@ -303,11 +311,11 @@ struct ConsoleForm: View {
 
     private func save() {
         var c = console
-        c.ip = c.ip.trimmingCharacters(in: .whitespaces)
         c.name = c.name.trimmingCharacters(in: .whitespaces)
         if c.name.isEmpty { c.name = "PS4" }
-        error = ConsoleCheck.problem(ip: c.ip, firmware: c.firmware)
-        guard error == nil else { return }
+        error = ConsoleCheck.problem(ip: address, firmware: c.firmware)
+        guard error == nil, let a = Console.parse(address: address) else { return }
+        c.ip = a.ip; c.port = a.port
         c.firmware = ConsoleCheck.clean(c.firmware)
         model.save(c, select: false)
         dismiss()

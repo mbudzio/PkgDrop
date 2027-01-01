@@ -119,7 +119,7 @@ struct QueueView: View {
 struct ConnectionBanner: View {
     @ObservedObject var model: AppModel
 
-    private var new: [String] { (model.found ?? []).filter { $0 != model.console?.ip } }
+    private var new: [String] { (model.found ?? []).filter { $0 != model.console?.ip || model.console?.port != nil } }
 
     private var text: String {
         if model.searching { return tr("Szukam konsoli w sieci…", "Looking for a console in the network…") }
@@ -128,7 +128,7 @@ struct ConnectionBanner: View {
             if !new.isEmpty { return tr("Znaleziono konsolę pod innym adresem.", "A console was found at another address.") }
         }
         guard let c = model.console else { return tr("Nie dodano jeszcze konsoli.", "No console has been added yet.") }
-        return tr("\(c.name) (\(c.ip)) nie odpowiada. Otwórz na niej Remote Package Installer.", "\(c.name) (\(c.ip)) isn't responding. Open Remote Package Installer on it.")
+        return tr("\(c.name) (\(c.address)) nie odpowiada. Otwórz na niej Remote Package Installer.", "\(c.name) (\(c.address)) isn't responding. Open Remote Package Installer on it.")
     }
 
     var body: some View {
@@ -255,12 +255,14 @@ struct QueueRow: View {
                     Text(line).foregroundColor(.mute).monospacedDigit()
                 }
                 Spacer(minLength: 8)
-                if item.state == .paused {
+                if item.installing {
+                    ProgressView().controlSize(.small)
+                } else if item.state == .paused {
                     icon("play.fill", tr("Wznów", "Resume")) { $0.resume(item.id) }
                 } else if item.state != .connecting {
                     icon("pause.fill", tr("Wstrzymaj", "Pause")) { $0.pause(item.id) }
                 }
-                icon("xmark", tr("Przerwij", "Stop")) { $0.cancel(item.id) }
+                if !item.installing { icon("xmark", tr("Przerwij", "Stop")) { $0.cancel(item.id) } }
             }
             Bar(value: item.fraction)
             HStack(alignment: .firstTextBaseline) {
@@ -278,6 +280,7 @@ struct QueueRow: View {
     private var progress: String {
         let n = item.size > 0 ? tr("\(Texts.size(item.bytes)) z \(Texts.size(item.size))", "\(Texts.size(item.bytes)) of \(Texts.size(item.size))") : Texts.size(item.bytes)
         let p = "\(Int(item.fraction * 100))%, "
+        if item.installing { return tr("Pobrano. PS4 instaluje pakiet.", "Downloaded. The PS4 is installing it.") }
         switch item.state {
         case .connecting: return tr("Łączy z PS4", "Connecting to the PS4")
         case .fetching: return tr("Mac pobiera z internetu: ", "The Mac is downloading: ") + (item.size > 0 ? p : "") + n
@@ -310,7 +313,8 @@ struct QueueRow: View {
                 Button(tr("Wyślij mimo to", "Send anyway")) { model.act { $0.sendAnyway(item.id) } }.buttonStyle(Secondary())
                 icon("xmark", tr("Usuń z listy", "Remove from list")) { $0.remove(item.id) }
             case .done:
-                Text(item.finishedAt.map { tr("Wysłano ", "Sent ") + Texts.moment($0) } ?? tr("Wysłano", "Sent")).fontWeight(.medium).foregroundColor(.goodText).monospacedDigit()
+                Text(Texts.status(item) + (item.finishedAt.map { " " + Texts.moment($0) } ?? "")).fontWeight(.medium).foregroundColor(item.installed ? .goodText : .mute).monospacedDigit()
+                    .help(item.installed ? "" : tr("PS4 pobrała cały plik, ale nie potwierdziła instalacji. Sprawdź jej powiadomienia.", "The PS4 downloaded the whole file but didn't confirm the installation. Check its notifications."))
                 icon("xmark", tr("Usuń z listy", "Remove from list")) { $0.remove(item.id) }
             default:
                 if item.state == .parked {

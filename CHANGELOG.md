@@ -2,6 +2,14 @@
 
 A heading that ends in "(pre-release)" creates a pre-release on GitHub. Removing the marker turns it into a regular release.
 
+## 2.2
+
+- "Installed" appears only when the console confirms it. Until then the package shows
+  that the PS4 is installing it, and "Sent" means the console didn't confirm.
+- Split packages (name_0.pkg, name_1.pkg, …) are recognized and sent as one.
+- "Test connection" also checks that the PS4 can download files from this Mac.
+- A console's address can include a port for installers that don't use 12800.
+
 ## 2.1
 
 - Downloads survive closing PkgDrop: the PS4 pauses, and the package continues from the
