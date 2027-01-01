@@ -2,6 +2,12 @@
 
 A heading that ends in "(pre-release)" creates a pre-release on GitHub. Removing the marker turns it into a regular release.
 
+## 1.0.6
+
+- New "Test connection" button in Settings → Consoles: checks the console is
+  reachable, shows which Mac address will be used to reach it, and warns when the
+  Mac and PS4 are on different subnets.
+
 ## 1.0.5
 
 - In-app updates: PkgDrop checks GitHub for a newer release on launch and from the

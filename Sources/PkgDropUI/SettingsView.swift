@@ -198,8 +198,15 @@ struct ConsolesPage: View {
             HStack(spacing: 10) {
                 Button(tr("Dodaj konsolę", "Add console")) { editing = Console(name: "PS4", ip: "") }.buttonStyle(Primary())
                 Button(model.searching ? tr("Szukam", "Searching") : tr("Szukaj w sieci", "Search the network")) { model.search() }.buttonStyle(Secondary()).disabled(model.searching)
+                Button(tr("Sprawdź połączenie", "Test connection")) { model.testConnection() }.buttonStyle(Secondary()).disabled(model.console == nil)
             }
             .padding(.top, 4)
+            if let r = model.testResult {
+                Text(r).font(.system(size: 12)).foregroundColor(.mute).textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(10)
+                    .background(RoundedRectangle(cornerRadius: 8).fill(Color.surface))
+                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.edge))
+            }
             if let f = model.found, !model.searching {
                 let new = f.filter { ip in !model.settings.consoles.contains { $0.ip == ip } }
                 if new.isEmpty {

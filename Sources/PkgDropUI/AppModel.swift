@@ -50,6 +50,7 @@ public final class AppModel: ObservableObject {
     @Published var update: Update?
     @Published var updating = false
     @Published var updateAlert: String?
+    @Published var testResult: String?
 
     let queue: SendQueue
     let remote: Remote
@@ -181,6 +182,39 @@ public final class AppModel: ObservableObject {
             self.update = u
             if manual, u == nil {
                 self.updateAlert = tr("Masz już najnowszą wersję (\(AppModel.version)).", "You're already on the latest version (\(AppModel.version)).")
+            }
+        }
+    }
+
+    // MARK: Test połączenia
+
+    func testConnection() {
+        guard let c = console, !c.ip.isEmpty else {
+            testResult = tr("Najpierw wybierz konsolę z adresem IP.", "Select a console with an IP first."); return
+        }
+        let ip = c.ip
+        testResult = tr("Sprawdzam…", "Checking…")
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let reachable = Net.isOpen(ip, PS4Client.defaultPort, timeout: 2)
+            let mac = Net.localIP(toward: ip)
+            func net(_ s: String) -> String { s.split(separator: ".").prefix(3).joined(separator: ".") }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                var out = [String]()
+                out.append((reachable ? "✓ " : "✗ ") + tr("Konsola \(ip):\(PS4Client.defaultPort) — ", "Console \(ip):\(PS4Client.defaultPort) — ")
+                           + (reachable ? tr("odpowiada", "responding") : tr("brak odpowiedzi", "no response")))
+                if let mac {
+                    let same = net(mac) == net(ip)
+                    out.append((same ? "✓ " : "⚠ ") + tr("Adres Maca dla tej konsoli: \(mac)", "Mac address toward this console: \(mac)"))
+                    if !same { out.append("⚠ " + tr("Mac i PS4 są w różnych podsieciach — konsola może nie pobrać pliku z Maca.",
+                                                     "Mac and PS4 are on different subnets — the console may not reach the Mac.")) }
+                } else {
+                    out.append("✗ " + tr("Nie udało się ustalić adresu Maca do tej konsoli — sprawdź kabel/Wi-Fi.",
+                                         "Couldn't determine the Mac's address toward this console — check the cable/Wi-Fi."))
+                }
+                if !reachable { out.append(tr("Otwórz Remote PKG Installer na ekranie PS4 i sprawdź jej połączenie sieciowe.",
+                                              "Open Remote PKG Installer on the PS4 and check its network connection.")) }
+                self.testResult = out.joined(separator: "\n")
             }
         }
     }
