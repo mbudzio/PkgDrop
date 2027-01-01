@@ -176,7 +176,7 @@ public final class AppModel: ObservableObject {
 
     // MARK: Aktualizacje
 
-    func checkUpdate(manual: Bool = false) {
+    public func checkUpdate(manual: Bool = false) {
         Task {
             let u = await Updater.check(current: AppModel.version)
             self.update = u

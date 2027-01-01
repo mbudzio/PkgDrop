@@ -42,7 +42,7 @@ public enum Updater {
 
     /// True when version string `a` is higher than `b` (numeric, dot-separated).
     static func isNewer(_ a: String, than b: String) -> Bool {
-        func parts(_ s: String) -> [Int] { s.split(separator: ".").map { Int($0.filter(\.isNumber)) ?? 0 } }
+        func parts(_ s: String) -> [Int] { s.split(separator: ".").map { Int(String($0.filter(\.isNumber))) ?? 0 } }
         let x = parts(a), y = parts(b)
         for i in 0..<max(x.count, y.count) {
             let l = i < x.count ? x[i] : 0, r = i < y.count ? y[i] : 0
