@@ -107,7 +107,7 @@ public struct PS4Client {
                         preparing: r.int("preparing_percent") ?? 0, copied: r.int("local_copy_percent") ?? 0)
     }
 
-    func pause(_ task: Int64) -> Bool { (try? call("pause_task", ["task_id": task], timeout: 10))?.ok ?? false }
+    func pause(_ task: Int64, timeout: Double = 10) -> Bool { (try? call("pause_task", ["task_id": task], timeout: timeout))?.ok ?? false }
 
     func resume(_ task: Int64) -> Bool {
         if (try? call("resume_task", ["task_id": task], timeout: 10))?.ok ?? false { return true }

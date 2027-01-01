@@ -419,8 +419,8 @@ public final class AppModel: ObservableObject {
         guard let a = active else { return true }
         let q = NSAlert()
         q.messageText = tr("Zakończyć PkgDrop?", "Quit PkgDrop?")
-        q.informativeText = tr("PS4 nadal pobiera „\(a.title)”. Zamknięcie programu przerwie wysyłanie. Po ponownym otwarciu zacznie się ono od początku.",
-                               "The PS4 is still downloading “\(a.title)”. Quitting stops the transfer. It starts over when you open PkgDrop again.")
+        q.informativeText = tr("PS4 nadal pobiera „\(a.title)”. Zamknięcie programu wstrzyma pobieranie. Po ponownym otwarciu PkgDrop spróbuje je dokończyć.",
+                               "The PS4 is still downloading “\(a.title)”. Quitting pauses the download. PkgDrop tries to continue it when you open it again.")
         q.addButton(withTitle: tr("Wysyłaj dalej", "Keep sending"))
         q.addButton(withTitle: tr("Zakończ", "Quit"))
         NSApp.activate(ignoringOtherApps: true)

@@ -92,6 +92,13 @@ struct Coverage {
         out.append((a, b))
         parts = out.sorted { $0.0 < $1.0 }
     }
+
+    /// For the saved list: start and end of each part.
+    var flat: [Int64] { parts.flatMap { [$0.0, $0.1] } }
+
+    init() {}
+
+    init(flat: [Int64]) { for i in stride(from: 0, to: flat.count - 1, by: 2) { add(flat[i], flat[i + 1]) } }
 }
 
 /// Queue: one package at a time, the next only after the PS4 has downloaded the previous one.
@@ -109,6 +116,8 @@ public final class SendQueue: @unchecked Sendable {
         /// The running task and the console it runs on, kept while the package is parked.
         var task: Int64?
         var taskIP = ""
+        /// The task comes from before PkgDrop was closed and hasn't been checked yet.
+        var rejoin = false
         var skip = false
         /// Send without waiting for its game.
         var alone = false
@@ -133,7 +142,12 @@ public final class SendQueue: @unchecked Sendable {
     private var stopped = false
 
     private struct Saved: Codable {
+        /// A download that the PS4 still has, so that it can go on after PkgDrop opens again.
+        struct Running: Codable {
+            var task: Int64, ip: String, token: String, covered: [Int64], bytes: Int64, parked: Bool
+        }
         struct Entry: Codable {
+            var running: Running?
             var file: String, info: PkgInfo, size: Int64, path: String?, source: String?
             var own: Bool, force: Bool, done: Bool, error: Problem?, finishedAt: Date?
         }
@@ -150,8 +164,12 @@ public final class SendQueue: @unchecked Sendable {
         s.items = items.map { it in
             var info = it.view.info
             info.icon = nil
-            return .init(file: it.view.file, info: info, size: it.view.size, path: it.path?.path, source: it.source?.absoluteString,
-                         own: it.own, force: it.force, done: it.view.state == .done, error: it.view.state == .failed ? it.view.error : it.view.state == .parked ? SendQueue.interrupted : nil,
+            let running: Saved.Running? = it.task.flatMap {
+                guard it.view.state.isActive || it.view.state == .parked || it.rejoin else { return nil }
+                return .init(task: $0, ip: it.taskIP, token: it.token, covered: it.coverage.flat, bytes: SendQueue.bytes(it), parked: it.view.state == .parked)
+            }
+            return .init(running: running, file: it.view.file, info: info, size: it.view.size, path: it.path?.path, source: it.source?.absoluteString,
+                         own: it.own, force: it.force, done: it.view.state == .done, error: it.view.state == .failed ? it.view.error : nil,
                          finishedAt: it.view.finishedAt)
         }
         let e = JSONEncoder()
@@ -167,7 +185,7 @@ public final class SendQueue: @unchecked Sendable {
 
     private func restore() {
         guard let d = try? Data(contentsOf: listFile), let s = try? JSONDecoder().decode(Saved.self, from: d) else { return }
-        hold = s.hold && s.items.contains { !$0.done && $0.error == nil }
+        hold = s.hold && s.items.contains { !$0.done && $0.error == nil && $0.running?.parked != true }
         for e in s.items {
             let it = Item()
             it.view.id = SendQueue.newID()
@@ -180,8 +198,15 @@ public final class SendQueue: @unchecked Sendable {
             if it.own, let p = it.path, !FileManager.default.fileExists(atPath: p.path) { it.path = nil }
             if e.done { it.view.state = .done; it.view.bytes = e.size; it.view.finishedAt = e.finishedAt }
             if let p = e.error { it.view.state = .failed; it.view.error = p }
+            if let r = e.running {
+                it.task = r.task; it.taskIP = r.ip; it.token = r.token; it.rejoin = true
+                it.coverage = Coverage(flat: r.covered); it.confirmed = r.bytes; it.view.bytes = r.bytes
+                if r.parked { it.view.state = .parked }
+            }
             items.append(it)
         }
+        // a download in progress goes on before anything else
+        if let it = items.first(where: { $0.rejoin && $0.view.state == .waiting }) { first(it) }
     }
 
     /// Icons aren't saved with the list, so they are read again from the files.
@@ -214,13 +239,17 @@ public final class SendQueue: @unchecked Sendable {
     }
 
     /// Stops the queue and deletes copies the PS4 has already downloaded.
+    /// The PS4 pauses a file it was getting from this Mac, and continues it when PkgDrop opens again.
     public func stop() {
-        sync {
+        let running: (String, Int64)? = sync {
             save()
+            let it = stopped ? nil : items.first { $0.view.state == .sending && $0.task != nil && $0.path != nil }
             stopped = true
             for it in items where it.own && it.view.state == .done { if let p = it.path { try? FileManager.default.removeItem(at: p) } }
             lock.broadcast()
+            return it.map { ($0.taskIP, $0.task!) }
         }
+        if let (ip, task) = running { _ = PS4Client(ip: ip, port: ps4Port).pause(task, timeout: 3) }
     }
 
     @discardableResult
@@ -498,7 +527,19 @@ public final class SendQueue: @unchecked Sendable {
     private func process(_ it: Item, _ c: Console) {
         do {
             try checkCancel(it)
-            if let task = sync({ it.taskIP == c.ip ? it.task : nil }) {
+            if sync({ it.rejoin }) {
+                let ps4 = PS4Client(ip: c.ip, port: ps4Port)
+                if let task = sync({ it.taskIP == c.ip ? it.task : nil }), try rejoin(it, ps4, task) {
+                    sync { it.rejoin = false; it.samples = []; it.view.state = .sending; it.view.note = nil }
+                    log("Continuing: \(it.view.file), task \(task)")
+                    try watch(it, ps4, task, link: it.path == nil)
+                } else {
+                    // gone from the PS4: send it again, as a new package in the same place
+                    sync { SendQueue.reset(it); it.token = ""; it.rejoin = false }
+                    log("The PS4 no longer has the task: \(it.view.file)")
+                    return
+                }
+            } else if let task = sync({ it.taskIP == c.ip ? it.task : nil }) {
                 // parked earlier: the PS4 still has the task, so continue it
                 try watch(it, PS4Client(ip: c.ip, port: ps4Port), task, link: it.path == nil, paused: true)
             } else {
@@ -533,7 +574,7 @@ public final class SendQueue: @unchecked Sendable {
             log("Cancelled: \(it.view.file)")
         } catch let p as Problem where p == PS4Client.offline {
             sync {
-                SendQueue.reset(it)
+                if it.rejoin { it.view.state = .waiting } else { SendQueue.reset(it) }
                 it.view.note = Problem("Czeka na PS4. Otwórz na niej Remote Package Installer.", "Waiting for the PS4. Open Remote Package Installer on it.")
                 if !it.cancelled { lock.wait(until: Date().addingTimeInterval(retryDelay)) }
             }
@@ -543,6 +584,23 @@ public final class SendQueue: @unchecked Sendable {
             log("Error: \(it.view.file): \(p.en)")
             finished(it)
         }
+    }
+
+    /// Resumes a task from before PkgDrop was closed. false when the PS4 no longer has it or can't continue it.
+    private func rejoin(_ it: Item, _ ps4: PS4Client, _ task: Int64) throws -> Bool {
+        sync { it.view.state = .connecting }
+        // Task numbers are used again after a restart of the console, so the size must match too.
+        guard let p = try ps4.progress(task), p.total > 0, p.total == sync({ it.view.size }) else { return false }
+        if p.done >= p.total { return true }
+        _ = ps4.resume(task)
+        for _ in 0..<5 {
+            guard let now = try ps4.progress(task) else { return false }
+            if now.error == 0 { return true }
+            sync { if !it.cancelled, !stopped { lock.wait(until: Date().addingTimeInterval(tick)) } }
+            try checkCancel(it)
+        }
+        ps4.drop(task)
+        return false
     }
 
     private func finished(_ it: Item) {

@@ -93,7 +93,10 @@ final class FakePS4 {
             say("{\"status\":\"success\",\"data\":{\"free\":\(s.free),\"total\":\(s.total)}}")
         case "find_task": say("{ \"status\": \"success\", \"task_id\": 77 }")
         case "pause_task": with { tasks[id]?.paused = true }; say(ok)
-        case "resume_task": with { tasks[id]?.paused = false }; say(ok)
+        case "resume_task":
+            let failed: Bool = with { let e = tasks[id].map { $0.error != 0 } ?? false; tasks[id]?.paused = false; tasks[id]?.error = 0; return e }
+            if failed { Thread { [weak self] in self?.download(id) }.start() }
+            say(ok)
         case "unregister_task": with { tasks[id] = nil }; say(ok)
         default: say(ok)
         }

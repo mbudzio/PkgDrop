@@ -2,6 +2,13 @@
 
 A heading that ends in "(pre-release)" creates a pre-release on GitHub. Removing the marker turns it into a regular release.
 
+## 2.1
+
+- Downloads survive closing PkgDrop: the PS4 pauses, and the package continues from the
+  same place when PkgDrop opens again. If the PS4 no longer has the download, the file
+  is sent again.
+- Packages skipped earlier are also kept and can be continued.
+
 ## 2.0.1
 
 - Larger text and buttons in the drop zone, and a link field that is easier to see.

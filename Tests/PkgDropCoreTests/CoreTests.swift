@@ -269,6 +269,81 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(SendQueue(folder: queue.folder).snapshot().map(\.state), [.waiting])
     }
 
+    /// Sends part of a package, closes PkgDrop, runs `between` and opens it again.
+    private func reopen(_ d: Data, between: (Int) -> Void = { _ in }) throws -> (SendQueue, Remote) {
+        ps4.delay = 0.05
+        queue.add(files: [try file("a.pkg", d)])
+        wait(.sending)
+        let end = Date().addingTimeInterval(5)
+        while Date() < end, queue.snapshot()[0].bytes < 200_000 { usleep(10_000) }
+        let port = remote.port
+        queue.stop()
+        remote.stop()
+        usleep(200_000)
+        between(ps4.with { ps4.tasks.keys.first! })
+        ps4.delay = 0
+        let again = SendQueue(folder: queue.folder), server = Remote(queue: again)
+        try server.start(ports: [port])
+        again.ps4Port = ps4.server.port; again.tick = 0.05; again.retryDelay = 0.2; again.settle = 0.5
+        XCTAssertGreaterThan(again.snapshot()[0].bytes, 0)
+        again.use(Console(name: "Test", ip: "127.0.0.1", firmware: "9.00"))
+        again.start()
+        return (again, server)
+    }
+
+    private func finish(_ q: SendQueue, _ s: Remote, installs: Int, _ d: Data, line: UInt = #line) {
+        let end = Date().addingTimeInterval(15)
+        while Date() < end, ![.done, .failed].contains(q.snapshot()[0].state) { usleep(20_000) }
+        XCTAssertEqual(q.snapshot()[0].state, .done, q.snapshot()[0].error?.en ?? "", line: line)
+        XCTAssertEqual(ps4.with { ps4.calls.filter { $0 == "install" }.count }, installs, line: line)
+        XCTAssertTrue(ps4.with { ps4.tasks.values.contains { $0.data == d } }, line: line)
+        q.stop(); s.stop()
+    }
+
+    func testDownloadContinuesAfterReopening() throws {
+        let d = TestPkg.make(size: 2_000_000)
+        let (q, s) = try reopen(d) { id in
+            XCTAssertTrue(self.ps4.with { self.ps4.tasks[id]!.paused })
+            XCTAssertLessThan(self.ps4.with { self.ps4.tasks[id]!.data.count }, 2_000_000)
+        }
+        finish(q, s, installs: 1, d)
+    }
+
+    func testFailedDownloadContinuesAfterReopening() throws {
+        let d = TestPkg.make(size: 2_000_000)
+        let (q, s) = try reopen(d) { id in self.ps4.with { self.ps4.tasks[id]!.error = 5 }; usleep(100_000) }
+        finish(q, s, installs: 1, d)
+    }
+
+    func testFileIsSentAgainWhenThePS4ForgotIt() throws {
+        let d = TestPkg.make(size: 2_000_000)
+        let (q, s) = try reopen(d) { id in self.ps4.with { self.ps4.tasks[id] = nil } }
+        finish(q, s, installs: 2, d)
+    }
+
+    func testAnotherPackagesTaskIsLeftAlone() throws {
+        let d = TestPkg.make(size: 2_000_000)
+        var old = 0
+        let (q, s) = try reopen(d) { id in old = id; self.ps4.with { self.ps4.tasks[id] = .init(data: Data(count: 5), total: 999, paused: true) } }
+        finish(q, s, installs: 2, d)
+        XCTAssertEqual(ps4.with { ps4.tasks[old]?.total }, 999)
+        XCTAssertTrue(ps4.with { ps4.tasks[old]!.paused })
+    }
+
+    func testSkippedPackageSurvivesRestart() throws {
+        ps4.delay = 0.05
+        queue.add(files: [try file("a.pkg", TestPkg.make(title: "A", id: "AAAA00001", size: 2_000_000)), try file("b.pkg", TestPkg.make(title: "B", id: "BBBB00001"))])
+        let id = wait(.sending).id
+        queue.pause(id)
+        wait(.paused)
+        queue.skip(id)
+        wait(.done, 1)
+        queue.stop()
+        let again = SendQueue(folder: queue.folder)
+        XCTAssertEqual(again.snapshot().map(\.state), [.parked, .done])
+        XCTAssertFalse(again.isHeld)
+    }
+
     func testSameFileIsQueuedOnce() throws {
         let a = try file("a.pkg", TestPkg.make())
         queue.holdAll(true)
