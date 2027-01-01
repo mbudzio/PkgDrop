@@ -6,7 +6,8 @@ A heading that ends in "(pre-release)" creates a pre-release on GitHub. Removing
 
 - A pasted link is always visible, in the light and dark theme. Formatting, spaces and
   line breaks copied along with it are removed.
-- Pasting a long link no longer slows the app down, and the link field is wider.
+- The link field is wider and skips spell checking and other writing aids, which add
+  work on every paste.
 - Package icons are decoded once instead of on every refresh of the list.
 
 ## 2.2.1
