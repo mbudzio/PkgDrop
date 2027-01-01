@@ -2,6 +2,12 @@
 
 A heading that ends in "(pre-release)" creates a pre-release on GitHub. Removing the marker turns it into a regular release.
 
+## 1.0.4
+
+- Fixed a false "PS4 isn't responding" warning that could stay on screen while the
+  download was actually still progressing. Live progress now always clears it.
+- Clearer wording when the console ignores a pause/resume command.
+
 ## 1.0.3
 
 - When a send fails because a partly-downloaded file from an earlier attempt is

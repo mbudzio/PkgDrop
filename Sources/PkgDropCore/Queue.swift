@@ -516,8 +516,8 @@ public final class SendQueue: @unchecked Sendable {
                     sync {
                         if cmdTries >= 4 {
                             it.noteUntil = Date().addingTimeInterval(6)
-                            it.view.note = Problem("PS4 nie odpowiada na polecenie. Sprawdź, czy Remote PKG Installer jest nadal otwarty na jej ekranie.",
-                                                   "The PS4 isn't responding to the command. Check that Remote PKG Installer is still open on its screen.")
+                            it.view.note = Problem("PS4 nie przyjęła polecenia (pauza/wznów). Pobieranie trwa dalej — jeśli to się powtarza, sprawdź, czy Remote PKG Installer jest otwarty na ekranie PS4.",
+                                                   "The PS4 didn't take the command (pause/resume). The download continues — if it keeps happening, check that Remote PKG Installer is open on the PS4's screen.")
                         }
                         _ = lock.wait(until: Date().addingTimeInterval(min(Double(cmdTries), 3) * tick))
                     }
@@ -543,7 +543,11 @@ public final class SendQueue: @unchecked Sendable {
                 if !paused { measure(it, b) }
                 return (b, !link && it.view.size > 0 && it.coverage.total >= it.view.size)
             }
-            if now != last || paused { last = now; moved = Date() }
+            let advanced = now != last
+            if advanced || paused { last = now; moved = Date() }
+            // Live progress always wins: if bytes are still arriving, clear any lingering
+            // warning (e.g. a command the console ignored) and drop the note hold.
+            if advanced, !paused { sync { it.view.note = nil; it.noteUntil = .distantPast }; cmdTries = 0 }
             if p == nil, full { return }
             let still = Date().timeIntervalSince(moved)
             if unknown > 3, still > silence {
