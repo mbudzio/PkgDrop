@@ -4,6 +4,8 @@ A native Mac app that sends `.pkg` files to a PS4 over your local network — by
 
 ![PkgDrop main window](docs/img/main.png)
 
+![The same window in light mode](docs/img/light.png)
+
 ## What it does
 
 - Drop files or folders on the window, or paste a link (including GitHub releases).
@@ -34,7 +36,7 @@ PkgDrop isn't signed with a paid Apple certificate, so macOS blocks it the first
 
 ## Sending from your phone
 
-Turn on the phone page in **Settings → Phone**. Scan the QR code or type the address into your phone's browser on the same Wi-Fi, then enter the PIN shown in the app. A file picked on the phone goes to the Mac first, then on to the PS4, so keep the Mac awake and the page open until it has uploaded.
+Turn on the phone page under **Sending from the phone** in the sidebar. Scan the QR code or type the address into your phone's browser on the same Wi-Fi, then enter the PIN shown in the app. A file picked on the phone goes to the Mac first, then on to the PS4, so keep the Mac awake and the page open until it has uploaded.
 
 The phone page works over plain HTTP, so only turn it on at home, on a network you trust.
 
@@ -45,7 +47,7 @@ The phone page works over plain HTTP, so only turn it on at home, on a network y
 - **Pause or progress stops working.** The installer loses its connection when it's not on screen. Keep it on the foreground on the PS4.
 - **Don't close the Mac's lid while sending.** When the file is served from your Mac — a local file, or one PkgDrop downloaded from a link — closing the lid puts the Mac to sleep and stops the transfer. A package the PS4 downloads directly from the internet keeps going.
 - **A GitHub link that isn't a direct `.pkg`.** Pasting a repository or releases page works: PkgDrop looks in the releases and finds the package. If a release has several `.pkg` files it asks which one; if it has none it says so. Any other page gives a clear message.
-- **Something else.** Open **Settings → Log**, copy it, and attach it to a GitHub issue.
+- **Something else.** Open **Event log** in the sidebar, copy it, and attach it to a GitHub issue.
 
 ## Build
 
