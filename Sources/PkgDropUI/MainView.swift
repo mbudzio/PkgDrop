@@ -99,20 +99,19 @@ struct Sidebar: View {
     }
 
     private var console: some View {
-        HStack(spacing: 8) {
-            if let c = model.console {
-                Dot(on: model.online)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(c.name).fontWeight(.semibold).lineLimit(1)
-                    Text(c.ip).font(.system(size: 12)).monospacedDigit().foregroundColor(.mute).lineLimit(1)
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            if model.console != nil { Dot(on: model.online) }
+            VStack(alignment: .leading, spacing: 0) {
+                Text(model.console?.name ?? tr("Brak konsoli", "No console")).fontWeight(.semibold).lineLimit(1)
+                HStack(spacing: 6) {
+                    if let c = model.console { Text(c.ip).monospacedDigit().foregroundColor(.mute).lineLimit(1) }
+                    Spacer(minLength: 0)
+                    Button(tr("Zarządzaj", "Manage")) { model.manageConsoles() }.buttonStyle(Plain())
                 }
-            } else {
-                Text(tr("Brak konsoli", "No console")).foregroundColor(.mute)
+                .font(.system(size: 12))
             }
-            Spacer(minLength: 4)
-            Button(tr("Zarządzaj", "Manage")) { model.manageConsoles() }.buttonStyle(Secondary(height: 24)).font(.system(size: 12))
         }
-        .padding(.horizontal, 10).frame(height: 52).card(9)
+        .padding(.horizontal, 10).padding(.top, 7).padding(.bottom, 3).card(9)
     }
 
     private func name(_ p: Page) -> (String, String) {
@@ -130,10 +129,10 @@ struct Sidebar: View {
         return Button { model.page = p } label: {
             HStack(spacing: 9) {
                 Image(systemName: n.1).font(.system(size: 14)).foregroundColor(.act).frame(width: 20)
-                Text(n.0).fontWeight(on ? .semibold : .regular).lineLimit(1)
-                Spacer(minLength: 4)
+                Text(n.0).fontWeight(on ? .semibold : .regular).lineLimit(1).minimumScaleFactor(0.85)
+                Spacer(minLength: 0)
                 if phones > 0 {
-                    Text("\(phones)").font(.system(size: 11, weight: .medium)).monospacedDigit().foregroundColor(.mute).padding(.horizontal, 7).padding(.vertical, 1)
+                    Text("\(phones)").font(.system(size: 11, weight: .medium)).monospacedDigit().foregroundColor(.mute).fixedSize().padding(.horizontal, 6).padding(.vertical, 1)
                         .background(Capsule().fill(Color.slot)).help(tr("Połączone telefony", "Connected phones"))
                 }
             }
@@ -166,11 +165,19 @@ struct TopBar: View {
     @State private var pasting = false
 
     var body: some View {
+        // In a narrow window "Reconnect" shrinks to its icon, so the console's status stays readable.
+        ViewThatFits(in: .horizontal) { bar(short: false); bar(short: true) }
+            .frame(maxWidth: .infinity).frame(height: 52).background(Color.page)
+    }
+
+    private func bar(short: Bool) -> some View {
         HStack(spacing: 8) {
             ConsoleMenu(model: model)
             if model.console != nil, !model.online {
-                Button { model.reconnect() } label: { Label(tr("Połącz ponownie", "Reconnect"), systemImage: "arrow.clockwise") }
-                    .buttonStyle(Secondary()).disabled(!model.checked)
+                Button { model.reconnect() } label: {
+                    if short { Image(systemName: "arrow.clockwise") } else { Label(tr("Połącz ponownie", "Reconnect"), systemImage: "arrow.clockwise") }
+                }
+                .buttonStyle(Secondary()).disabled(!model.checked).help(tr("Połącz ponownie", "Reconnect")).accessibilityLabel(Text(tr("Połącz ponownie", "Reconnect")))
             }
             Spacer(minLength: 4)
             Button { model.page = .queue; model.pickFiles() } label: { Label(tr("Dodaj plik PKG", "Add PKG file"), systemImage: "plus") }.buttonStyle(Primary())
@@ -179,7 +186,7 @@ struct TopBar: View {
             Button { model.showSettings() } label: { Image(systemName: "gearshape") }.buttonStyle(Secondary())
                 .help(tr("Ustawienia (⌘,)", "Settings (⌘,)")).accessibilityLabel(Text(tr("Ustawienia", "Settings")))
         }
-        .padding(.horizontal, 16).frame(height: 52).background(Color.page)
+        .padding(.horizontal, 16)
     }
 }
 

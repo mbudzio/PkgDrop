@@ -115,7 +115,7 @@ public final class AppModel: ObservableObject {
         checkUpdate()
     }
 
-    static var version: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0" }
+    static var version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0"
 
     var console: Console? { settings.consoles.first { $0.id == settings.selected } ?? settings.consoles.first }
     var active: QueueItem? { items.first { $0.state.isActive } }

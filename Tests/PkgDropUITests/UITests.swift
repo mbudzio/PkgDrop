@@ -12,6 +12,9 @@ final class UITests: XCTestCase {
 
     override func setUp() async throws {
         _ = NSApplication.shared
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        AppModel.version = try String(contentsOf: root.appendingPathComponent("VERSION"), encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+        NSApp.applicationIconImage = NSImage(contentsOf: root.appendingPathComponent("App/AppIcon.icns"))
         try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
         model = AppModel(folder: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString), live: false)
         model.settings.language = .pl
@@ -144,6 +147,21 @@ final class UITests: XCTestCase {
         try remote.start(ports: [first])
         XCTAssertTrue(Net.isOpen("127.0.0.1", first, timeout: 1))
         remote.stop()
+    }
+
+    func testServerOffPausesTheQueue() {
+        model.setServer(false)
+        XCTAssertEqual(model.serverPort, 0)
+        XCTAssertTrue(model.held)
+        model.setServer(true)
+        XCTAssertGreaterThan(model.serverPort, 0)
+        XCTAssertFalse(model.held)
+        // a queue paused by hand stays paused
+        model.act { $0.holdAll(true) }
+        model.setServer(false)
+        model.setServer(true)
+        XCTAssertTrue(model.held)
+        model.remote.stop()
     }
 
     func testConsoleCheck() {
