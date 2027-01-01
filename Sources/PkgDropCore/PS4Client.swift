@@ -40,6 +40,18 @@ public struct PS4Client {
         var preparing: Int64 = 0, copied: Int64 = 0
     }
 
+    /// Free bytes on the console's internal drive. nil when the installer doesn't say, or says something impossible.
+    func freeSpace() -> Int64? {
+        guard let s = Socket.connect(ip, port, timeout: 3) else { return nil }
+        defer { s.close() }
+        s.setTimeout(5)
+        guard s.write(Data("GET /api/v2/storage HTTP/1.1\r\nHost: \(ip):\(port)\r\nConnection: close\r\n\r\n".utf8)),
+              let body = try? PS4Client.readBody(s), let r = try? PS4Client.parse(body), let d = r.json["data"] as? [String: Any],
+              let free = (d["free"] as? NSNumber)?.int64Value, let total = (d["total"] as? NSNumber)?.int64Value,
+              free > 0, free <= total, (50_000_000_000...20_000_000_000_000).contains(total) else { return nil }
+        return free
+    }
+
     func call(_ path: String, _ body: [String: Any], timeout: Double = 60) throws -> Reply {
         guard let s = Socket.connect(ip, port, timeout: min(timeout, 5)) else { throw PS4Client.offline }
         defer { s.close() }

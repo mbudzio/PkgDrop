@@ -2,6 +2,11 @@ import PkgDropCore
 import SwiftUI
 import UniformTypeIdentifiers
 
+extension UTType {
+    /// A row dragged inside the queue.
+    static let queueRow = UTType(exportedAs: "io.github.mbudzio.pkgdrop.row", conformingTo: .data)
+}
+
 public struct RootView: View {
     @ObservedObject var model: AppModel
     public init(model: AppModel) { self.model = model }
@@ -32,26 +37,7 @@ struct MainView: View {
     @Environment(\.openURL) private var openURL
     @State private var over = false
     @State private var pasting = false
-    @State private var filter: Filt = .all
-
-    enum Filt: CaseIterable {
-        case all, active, done
-        var label: String {
-            switch self {
-            case .all: return tr("Wszystkie", "All")
-            case .active: return tr("Aktywne", "Active")
-            case .done: return tr("Zakończone", "Done")
-            }
-        }
-    }
-
-    private var shown: [QueueItem] {
-        switch filter {
-        case .all: return model.items
-        case .active: return model.items.filter { $0.state != .done }
-        case .done: return model.items.filter { $0.state == .done }
-        }
-    }
+    @State private var showSent = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -62,7 +48,7 @@ struct MainView: View {
                 Divider().overlay(Color.rule)
             }
             if !model.items.isEmpty {
-                filterBar
+                summaryBar
                 Divider().overlay(Color.rule)
             }
             if let e = model.serverError {
@@ -72,11 +58,9 @@ struct MainView: View {
                 EmptyQueue(model: model, over: over)
             } else {
                 ScrollView {
+                    let groups = QueueGroup.split(model.items)
                     LazyVStack(spacing: 0) {
-                        ForEach(shown) { i in
-                            QueueRow(model: model, item: i, selected: i.id == model.selected?.id)
-                            if i.id != shown.last?.id { Divider().overlay(Color.rule) }
-                        }
+                        ForEach(groups, id: \.group) { section($0.group, $0.items, alone: groups.count == 1) }
                     }
                 }
                 .overlay { if over { RoundedRectangle(cornerRadius: 12).strokeBorder(Color.act, lineWidth: 3).padding(6) } }
@@ -124,34 +108,69 @@ struct MainView: View {
         .padding(.horizontal, 14).frame(height: 46).background(Color.act.opacity(0.12))
     }
 
-    private var filterBar: some View {
+    private var summary: String {
+        let left = model.items.filter { $0.state.isActive || ($0.state == .waiting && !$0.blocked) }
+        guard !left.isEmpty else {
+            let n = model.items.filter { $0.state != .done }.count
+            return n > 0 ? tr("Wymaga uwagi: \(n)", "Needs attention: \(n)") : tr("Wszystko wysłane", "Everything is sent")
+        }
+        let bytes = left.reduce(Int64(0)) { $0 + max(0, $1.size - $1.bytes) }
+        var p = [tr("Do wysłania: \(left.count)", "To send: \(left.count)")]
+        if bytes > 0 { p.append(Texts.size(bytes)) }
+        if let s = model.active?.speed, s > 1, bytes > 0 { p.append(Texts.left(Double(bytes) / s)) }
+        return p.joined(separator: " · ")
+    }
+
+    private var summaryBar: some View {
         HStack(spacing: 10) {
-            HStack(spacing: 2) {
-                ForEach(Filt.allCases, id: \.self) { f in
-                    Button { filter = f } label: {
-                        Text(f.label).fontWeight(filter == f ? .semibold : .regular).foregroundColor(filter == f ? .ink : .mute)
-                            .padding(.horizontal, 11).padding(.vertical, 4)
-                            .background(RoundedRectangle(cornerRadius: 5).fill(filter == f ? Color.edge : .clear)).contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(2).background(RoundedRectangle(cornerRadius: 7).fill(Color.fieldBack))
-            if model.items.contains(where: { $0.state == .done }) {
-                Button(tr("Usuń wysłane", "Clear sent")) { model.act { $0.clearFinished() } }.buttonStyle(Plain())
-            }
+            Text(summary).foregroundColor(.mute).monospacedDigit()
             Spacer(minLength: 8)
-            if let a = model.active, a.speed > 1 {
-                HStack(spacing: 6) {
-                    Image(systemName: "arrow.down").font(.system(size: 10, weight: .bold)).foregroundColor(.link)
-                    Text(Texts.speed(a.speed) + " · " + tr("1 z \(model.items.count) w toku", "1 of \(model.items.count) active"))
-                }
-                .foregroundColor(.mute).monospacedDigit()
-            } else if model.waiting > 0 {
-                Text(tr("\(model.waiting) w kolejce", "\(model.waiting) queued")).foregroundColor(.mute)
+            if model.held {
+                Button(tr("Wznów kolejkę", "Resume queue")) { model.act { $0.holdAll(false) } }.buttonStyle(Primary(height: 28))
+            } else if model.active != nil || model.waiting > 0 {
+                Button(tr("Wstrzymaj wszystko", "Pause all")) { model.act { $0.holdAll(true) } }.buttonStyle(Plain())
             }
         }
-        .padding(.horizontal, 14).frame(height: 38).background(Color.page)
+        .padding(.horizontal, 14).frame(height: 40).background(Color.page)
+    }
+
+    private func section(_ g: QueueGroup, _ items: [QueueItem], alone: Bool) -> some View {
+        let open = g != .sent || showSent || alone
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                if g == .sent, !alone {
+                    Button { showSent.toggle() } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: open ? "chevron.down" : "chevron.right").font(.system(size: 10, weight: .bold)).frame(width: 12)
+                            Text("\(g.label) (\(items.count))").fontWeight(.semibold)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    Text(g == .now ? g.label : "\(g.label) (\(items.count))").fontWeight(.semibold)
+                }
+                if g == .next, let n = waitNote { Text(n).foregroundColor(.bad) }
+                Spacer(minLength: 8)
+                if g == .next, !model.held, let a = model.active, a.canSkip {
+                    Button(tr("Pomiń i wyślij następny", "Skip and send the next one")) { model.act { $0.skip(a.id) } }.buttonStyle(Plain())
+                }
+                if g == .sent { Button(tr("Wyczyść", "Clear")) { model.act { $0.clearFinished() } }.buttonStyle(Plain()) }
+            }
+            .font(.system(size: 13)).foregroundColor(.mute).padding(.horizontal, 14).frame(height: 34).background(Color.bar)
+            if open {
+                ForEach(Array(items.enumerated()), id: \.element.id) { n, i in
+                    QueueRow(model: model, item: i, selected: i.id == model.selected?.id, number: g == .next ? n + 1 : nil)
+                    if i.id != items.last?.id { Divider().overlay(Color.rule) }
+                }
+            }
+        }
+    }
+
+    private var waitNote: String? {
+        if model.held { return tr("Kolejka jest wstrzymana", "The queue is paused") }
+        if model.active?.state == .paused { return tr("Kolejka czeka na wznowienie pliku powyżej", "Waiting for the package above to resume") }
+        return nil
     }
 }
 
@@ -231,44 +250,13 @@ struct EmptyQueue: View {
     }
 }
 
-struct QueueList: View {
-    @ObservedObject var model: AppModel
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 16) {
-                Text(tr("Kolejka", "Queue")).font(.system(size: 20, weight: .bold))
-                Spacer()
-                if model.items.contains(where: { $0.state == .done }) {
-                    Button(tr("Usuń wysłane", "Clear sent")) { model.act { $0.clearFinished() } }.buttonStyle(Plain())
-                }
-                if model.held {
-                    Button(tr("Wznów wszystko", "Resume all")) { model.act { $0.holdAll(false) } }.buttonStyle(Plain())
-                } else if model.active != nil || model.waiting > 0 {
-                    Button(tr("Wstrzymaj wszystko", "Pause all")) { model.act { $0.holdAll(true) } }.buttonStyle(Plain())
-                }
-            }
-            .padding(.horizontal, 12).padding(.bottom, 10)
-            ScrollView {
-                VStack(spacing: 0) {
-                    ForEach(model.items) { i in
-                        QueueRow(model: model, item: i, selected: i.id == model.selected?.id)
-                        if i.id != model.items.last?.id, !i.state.isActive { Divider().overlay(Color.rule) }
-                    }
-                }
-            }
-            Divider().overlay(Color.rule)
-            Text(tr("Upuść kolejne pliki w dowolnym miejscu okna.", "Drop more files anywhere in the window.")).foregroundColor(.mute).padding(.horizontal, 12).padding(.vertical, 14)
-        }
-        .padding(.top, 18).padding(.horizontal, 12).frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-}
-
 struct QueueRow: View {
     @ObservedObject var model: AppModel
     var item: QueueItem
     var selected: Bool
+    var number: Int?
     @State private var fixing = false
+    @State private var target = false
     @State private var address = ""
 
     private var line: String {
@@ -280,7 +268,7 @@ struct QueueRow: View {
 
     var body: some View {
         Group {
-            if item.state.isActive { live } else { rest }
+            if item.state.isActive { live } else if item.state == .waiting { movable } else { rest }
         }
         .padding(.horizontal, 12).padding(.vertical, 12)
         .background(RoundedRectangle(cornerRadius: 10).fill(item.state.isActive ? Color.soft : selected ? Color.bar : .clear))
@@ -296,6 +284,28 @@ struct QueueRow: View {
             Button(tr("Wyślij", "Send")) { do { try model.queue.retry(item.id, link: address) } catch { model.message = (error as? Problem)?.text } }
             Button(tr("Anuluj", "Cancel"), role: .cancel) {}
         }
+    }
+
+    private var movable: some View {
+        rest
+            .overlay(alignment: .top) { if target { Rectangle().fill(Color.act).frame(height: 2).offset(y: -12) } }
+            .contentShape(Rectangle())
+            .onDrag {
+                model.dragging = item.id
+                let p = NSItemProvider()
+                p.registerDataRepresentation(forTypeIdentifier: UTType.queueRow.identifier, visibility: .ownProcess) { done in
+                    done(Data(item.id.utf8), nil)
+                    return nil
+                }
+                return p
+            }
+            .onDrop(of: [.queueRow], isTargeted: $target) { _ in
+                guard let id = model.dragging else { return false }
+                model.dragging = nil
+                model.act { $0.move(id, to: item.id) }
+                return true
+            }
+            .help(tr("Przeciągnij, aby zmienić kolejność.", "Drag to change the order."))
     }
 
     private var live: some View {
@@ -340,10 +350,13 @@ struct QueueRow: View {
 
     private var rest: some View {
         HStack(spacing: 12) {
+            if let number { Text("\(number)").foregroundColor(.mute).monospacedDigit().frame(width: 22, alignment: .trailing) }
             PkgIcon(data: item.info.icon, size: 44)
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.title).font(.system(size: 15, weight: .semibold)).lineLimit(1)
-                if let e = item.error ?? item.note {
+                if item.blocked || item.state == .parked {
+                    Text(Texts.status(item)).foregroundColor(item.blocked ? .bad : .mute)
+                } else if let e = item.error ?? item.note {
                     Text(e.text).foregroundColor(item.error != nil ? .bad : .mute).fixedSize(horizontal: false, vertical: true)
                 } else { Text(line).foregroundColor(.mute) }
             }
@@ -359,10 +372,14 @@ struct QueueRow: View {
                 Button(tr("Wyślij mimo to", "Send anyway")) { model.act { $0.sendAnyway(item.id) } }.buttonStyle(Secondary())
                 icon("xmark", tr("Usuń z listy", "Remove from list")) { $0.remove(item.id) }
             case .done:
-                Text(tr("Wysłano", "Sent")).fontWeight(.medium).foregroundColor(.good)
+                Text(item.finishedAt.map { tr("Wysłano ", "Sent ") + Texts.moment($0) } ?? tr("Wysłano", "Sent")).fontWeight(.medium).foregroundColor(.good)
                 icon("xmark", tr("Usuń z listy", "Remove from list")) { $0.remove(item.id) }
             default:
-                Text(model.held ? tr("Wstrzymany", "Held") : model.items.first { $0.state == .waiting }?.id == item.id ? tr("Następny", "Next") : tr("Czeka", "Waiting")).foregroundColor(.mute)
+                if item.state == .parked {
+                    Button(tr("Wznów", "Resume")) { model.act { $0.resume(item.id) } }.buttonStyle(Secondary())
+                } else if item.blocked {
+                    Button(tr("Wyślij mimo to", "Send anyway")) { model.act { $0.sendAnyway(item.id) } }.buttonStyle(Secondary())
+                }
                 icon("xmark", tr("Usuń z listy", "Remove from list")) { $0.remove(item.id) }
             }
         }

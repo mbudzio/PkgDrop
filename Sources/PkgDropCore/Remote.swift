@@ -131,8 +131,8 @@ public final class Remote {
     }
 
     private func state(_ c: Connection, _ s: Status) {
-        let items: [[String: Any]] = queue.snapshot().map { i in
-            ["id": i.id, "title": i.title, "state": i.state.rawValue, "percent": Int(i.fraction * 100), "text": Texts.status(i)]
+        let items: [[String: Any]] = QueueGroup.split(queue.snapshot()).flatMap(\.items).map { i in
+            ["group": i.group.label, "blocked": i.blocked, "id": i.id, "title": i.title, "state": i.state.rawValue, "percent": Int(i.fraction * 100), "text": Texts.status(i)]
         }
         json(c, 200, ["console": s.console, "online": s.online, "items": items])
     }
@@ -179,6 +179,15 @@ public enum Texts {
 
     public static func speed(_ s: Double) -> String { size(Int64(s)) + "/s" }
 
+    /// The time, with the date when it wasn't today.
+    public static func moment(_ d: Date) -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: Language.isPolish ? "pl_PL" : "en_US")
+        f.timeStyle = .short
+        f.dateStyle = Calendar.current.isDateInToday(d) ? .none : .short
+        return f.string(from: d)
+    }
+
     public static func left(_ seconds: Double) -> String {
         if seconds < 50 { return tr("mniej niż minuta", "less than a minute") }
         let m = Int((seconds / 60).rounded(.up))
@@ -192,12 +201,12 @@ public enum Texts {
         let p = "\(Int(i.fraction * 100))%"
         let rest = i.secondsLeft.map { ", " + tr("zostało ", "") + left($0) + tr("", " left") } ?? ""
         switch i.state {
-        case .waiting: return tr("Czeka w kolejce", "Waiting in queue")
+        case .waiting: return i.blocked ? tr("Czeka na grę, której nie udało się wysłać", "Waiting for its game, which wasn't sent") : tr("Czeka w kolejce", "Waiting in queue")
         case .held: return tr("Czeka na Twoją decyzję", "Waiting for your decision")
         case .fetching: return i.size > 0 ? tr("Mac pobiera z internetu: ", "The Mac is downloading: ") + p + rest : tr("Mac pobiera z internetu", "The Mac is downloading")
         case .connecting: return tr("Łączy z PS4", "Connecting to the PS4")
         case .sending: return p + rest
-        case .paused: return tr("Wstrzymane, ", "Paused, ") + p
+        case .paused, .parked: return tr("Wstrzymane, ", "Paused, ") + p
         case .done: return tr("Wysłano", "Sent")
         case .failed: return tr("Nie wysłano", "Not sent")
         }

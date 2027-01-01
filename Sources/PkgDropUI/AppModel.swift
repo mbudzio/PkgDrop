@@ -43,6 +43,8 @@ public final class AppModel: ObservableObject {
     @Published var held = false
     @Published var online = false
     @Published var selection: String?
+    /// The row being dragged in the queue.
+    var dragging: String?
     @Published var message: String?
     @Published var serverError: String?
     @Published var searching = false
@@ -91,7 +93,7 @@ public final class AppModel: ObservableObject {
     var active: QueueItem? { items.first { $0.state.isActive } }
     var waiting: Int { items.filter { $0.state == .waiting }.count }
     var selected: QueueItem? { items.first { $0.id == selection } ?? active ?? items.first { $0.state != .done } ?? items.last }
-    var busy: Bool { active != nil || (waiting > 0 && !held) }
+    var busy: Bool { active != nil || (!held && items.contains { $0.state == .waiting && !$0.blocked }) }
 
     private func apply() {
         queue.use(console)

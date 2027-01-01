@@ -58,11 +58,11 @@ enum PhonePage {
      n.textContent=i.title;s.textContent=i.text;li.append(n);
      if(live){const b=document.createElement('div'),f=document.createElement('b');b.className='bar';b.setAttribute('role','progressbar');b.setAttribute('aria-valuenow',i.percent);f.style.width=i.percent+'%';b.append(f);li.append(b)}
      li.append(s);a.className='acts';const act=(t,p,q)=>{const b=document.createElement('button');b.textContent=t;b.onclick=()=>{if(!q||confirm(q))run(()=>api(p,{id:i.id}))};a.append(b)};
-     if(i.state==='sending'||i.state==='fetching')act(W.pause,'pause');if(i.state==='paused')act(W.resume,'resume');if(i.state==='failed')act(W.retry,'retry');if(i.state==='held')act(W.anyway,'anyway');
+     if(i.state==='sending'||i.state==='fetching')act(W.pause,'pause');if(i.state==='paused'||i.state==='parked')act(W.resume,'resume');if(i.state==='failed')act(W.retry,'retry');if(i.state==='held'||i.blocked)act(W.anyway,'anyway');
      live?act(W.cancel,'remove',W.sure):act(W.remove,'remove');li.append(a);return li}
     async function tick(){let r;try{r=await fetch('/api/state')}catch(e){gone=true;say(W.gone);return}if(r.status===401)return location.reload();if(gone){gone=false;say('')}
      const t=await r.text();if(t===last)return;last=t;const s=JSON.parse(t);$('status').className=s.online?'on':'';$('status').lastChild.textContent=s.console?s.console+' '+(s.online?W.online:W.offline):W.none;
-     $('box').hidden=!s.items.length;$('list').replaceChildren(...s.items.map(row))}
+     $('box').hidden=!s.items.length;let g='';$('list').replaceChildren(...s.items.flatMap(i=>{const r=[row(i)];if(i.group!==g){g=i.group;const h=document.createElement('li');h.textContent=g;h.style.cssText='border:0;background:none;padding:14px 0 4px;font-weight:600;color:var(--mute)';r.unshift(h)}return r}))}
     const put=f=>new Promise((ok,no)=>{const x=new XMLHttpRequest();x.open('PUT','/api/upload/'+encodeURIComponent(f.name));x.setRequestHeader('X-PkgDrop','1');
      x.upload.onprogress=e=>{$('up').hidden=false;$('up').textContent=W.upload+Math.floor(e.total?e.loaded/e.total*100:0)+'%'};
      x.onload=()=>{let j={};try{j=JSON.parse(x.responseText)}catch(e){}x.status===200?ok():no(Error(j.error||W.broken))};x.onerror=()=>no(Error(W.broken));x.send(f)});

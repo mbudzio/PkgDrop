@@ -68,6 +68,17 @@ final class UITests: XCTestCase {
         try shot(RootView(model: model), "readme-main", 960, 640)
         model.settings.language = .pl
         try shot(MenuPanel(model: model), "5-pasek", 340, 400)
+        let all = model.items
+        var game = item("Górski Szlak", .game, "1.00", 24_000_000_000, .failed, id: "GRA000001")
+        game.error = Problem("Na PS4 brakuje miejsca.", "The PS4 is out of storage space.")
+        var patch = item("Górski Szlak", .patch, "1.04", 1_200_000_000, .waiting, id: "GRA000001"); patch.blocked = true
+        var parked = item("Itemzflow", .app, "4.6", 96_000_000, .parked); parked.bytes = 40_000_000
+        model.items = [all[0], game, parked, all[1], patch, all[4]]
+        model.items[0].state = .paused; model.items[0].speed = 0; model.items[0].canSkip = true
+        try shot(RootView(model: model), "1-kolejka-pauza", 960, 700)
+        model.items = [all[4]]
+        try shot(RootView(model: model), "1-kolejka-wyslane", 960, 560)
+        model.items = all
         model.items[0].state = .paused; model.items[0].speed = 0
         model.items[0].note = Problem("Instalator na PS4 nie odpowiada. Pobieranie może trwać dalej w tle.", "The installer on the PS4 isn't responding. The download may continue in the background.")
         model.selection = model.items[3].id

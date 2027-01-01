@@ -48,6 +48,7 @@ final class FakePS4 {
     var duplicateOnce = false
     var muteProgress = false
     var maxActive = 0
+    var space: (free: Int64, total: Int64)?
 
     init() throws {
         server = HTTPServer { [unowned self] q, c in self.handle(q, c) }
@@ -87,6 +88,9 @@ final class FakePS4 {
                 return tasks[id]
             }) else { return say("{ \"status\": \"fail\", \"error_code\": 0x80990010 }\n") }
             say(String(format: "{ \"status\": \"success\", \"bits\": 0x0, \"error\": %d, \"length\": 0x%X, \"transferred\": 0x%X, \"length_total\": 0x%X, \"transferred_total\": 0x%X, \"num_index\": 0, \"rest_sec\": 1, \"local_copy_percent\": %d }\n", t.error, t.total, t.data.count, t.total, t.data.count, t.copied))
+        case "v2/storage":
+            guard let s = with({ space }) else { c.send(404); return }
+            say("{\"status\":\"success\",\"data\":{\"free\":\(s.free),\"total\":\(s.total)}}")
         case "find_task": say("{ \"status\": \"success\", \"task_id\": 77 }")
         case "pause_task": with { tasks[id]?.paused = true }; say(ok)
         case "resume_task": with { tasks[id]?.paused = false }; say(ok)

@@ -2,6 +2,21 @@
 
 A heading that ends in "(pre-release)" creates a pre-release on GitHub. Removing the marker turns it into a regular release.
 
+## 1.1
+
+- A clearer queue in four sections: Now, Needs attention, Up next and Sent. Waiting
+  packages are numbered and can be dragged into another order.
+- A summary at the top shows how many packages and gigabytes are left and how long
+  it will take, with one button to pause or resume the whole queue.
+- Updates and add-ons stay with their game, also when added later, and wait if the
+  game couldn't be sent.
+- A paused package can be skipped: it stays paused on the PS4 while the next one is
+  sent, and continues later from where it stopped.
+- Retry puts a package first in line.
+- PkgDrop checks that a package fits on the PS4 when the installer reports its free
+  space correctly.
+- Fixed: a queue paused before quitting had no button to resume it.
+
 ## 1.0.9
 
 - The queue is saved: packages stay on the list after quitting or updating PkgDrop,

@@ -13,6 +13,8 @@ public struct Console: Codable, Equatable, Identifiable {
 
 public enum ItemState: String {
     case waiting, held, fetching, connecting, sending, paused, done, failed
+    /// Paused on the PS4 while the queue goes on with the next package.
+    case parked
     public var isActive: Bool { [.fetching, .connecting, .sending, .paused].contains(self) }
 }
 
@@ -28,11 +30,49 @@ public struct QueueItem: Identifiable, Equatable {
     public var error: Problem?
     public var note: Problem?
     public var isLink = false
+    /// An update or add-on whose game is on the list but couldn't be sent.
+    public var blocked = false
+    /// Paused, and the queue can go on without it.
+    public var canSkip = false
+    public var finishedAt: Date?
     public init() {}
 
     public var title: String { info.title.isEmpty ? file : info.title }
     public var fraction: Double { size > 0 ? min(1, Double(bytes) / Double(size)) : 0 }
     public var secondsLeft: Double? { speed > 1 && size > bytes ? Double(size - bytes) / speed : nil }
+}
+
+/// The sections of the list, in the order they are shown.
+public enum QueueGroup: String, CaseIterable {
+    case now, attention, next, sent
+
+    public var label: String {
+        switch self {
+        case .now: return tr("Teraz", "Now")
+        case .attention: return tr("Wymaga uwagi", "Needs attention")
+        case .next: return tr("Następne", "Up next")
+        case .sent: return tr("Wysłane", "Sent")
+        }
+    }
+
+    public static func split(_ items: [QueueItem]) -> [(group: QueueGroup, items: [QueueItem])] {
+        allCases.compactMap { g in
+            var all = items.filter { $0.group == g }
+            if g == .sent { all.sort { ($0.finishedAt ?? .distantPast) > ($1.finishedAt ?? .distantPast) } }
+            return all.isEmpty ? nil : (g, all)
+        }
+    }
+}
+
+extension QueueItem {
+    public var group: QueueGroup {
+        switch state {
+        case .fetching, .connecting, .sending, .paused: return .now
+        case .held, .failed, .parked: return .attention
+        case .waiting: return .next
+        case .done: return .sent
+        }
+    }
 }
 
 /// Merged byte ranges of the file that the console has already downloaded.
@@ -64,6 +104,12 @@ public final class SendQueue: @unchecked Sendable {
         var cancelled = false
         /// Name of the file in the current send's address. A new send gets a new one, so old connections can't mix in.
         var token = ""
+        /// The running task and the console it runs on, kept while the package is parked.
+        var task: Int64?
+        var taskIP = ""
+        var skip = false
+        /// Send without waiting for its game.
+        var alone = false
         var coverage = Coverage()
         var confirmed: Int64 = 0
         var noteUntil = Date.distantPast
@@ -87,7 +133,7 @@ public final class SendQueue: @unchecked Sendable {
     private struct Saved: Codable {
         struct Entry: Codable {
             var file: String, info: PkgInfo, size: Int64, path: String?, source: String?
-            var own: Bool, force: Bool, done: Bool, error: Problem?
+            var own: Bool, force: Bool, done: Bool, error: Problem?, finishedAt: Date?
         }
         var hold = false
         var items: [Entry] = []
@@ -103,7 +149,8 @@ public final class SendQueue: @unchecked Sendable {
             var info = it.view.info
             info.icon = nil
             return .init(file: it.view.file, info: info, size: it.view.size, path: it.path?.path, source: it.source?.absoluteString,
-                         own: it.own, force: it.force, done: it.view.state == .done, error: it.view.state == .failed ? it.view.error : nil)
+                         own: it.own, force: it.force, done: it.view.state == .done, error: it.view.state == .failed ? it.view.error : it.view.state == .parked ? SendQueue.interrupted : nil,
+                         finishedAt: it.view.finishedAt)
         }
         let e = JSONEncoder()
         e.outputFormatting = .sortedKeys
@@ -128,7 +175,7 @@ public final class SendQueue: @unchecked Sendable {
             it.view.isLink = it.source != nil
             it.own = e.own; it.force = e.force
             if it.own, let p = it.path, !FileManager.default.fileExists(atPath: p.path) { it.path = nil }
-            if e.done { it.view.state = .done; it.view.bytes = e.size }
+            if e.done { it.view.state = .done; it.view.bytes = e.size; it.view.finishedAt = e.finishedAt }
             if let p = e.error { it.view.state = .failed; it.view.error = p }
             items.append(it)
         }
@@ -184,11 +231,47 @@ public final class SendQueue: @unchecked Sendable {
     public var isHeld: Bool { sync { hold } }
 
     public func snapshot() -> [QueueItem] {
-        sync { items.map { it in var v = it.view; v.bytes = SendQueue.bytes(it); return v } }
+        sync {
+            items.map { it in
+                var v = it.view
+                v.bytes = SendQueue.bytes(it)
+                v.blocked = game(of: it).map { [.failed, .held, .parked].contains($0.view.state) } ?? false
+                v.canSkip = v.state == .paused && it.task != nil && items.contains { $0.view.state == .waiting && game(of: $0) == nil }
+                return v
+            }
+        }
+    }
+
+    private static let interrupted = Problem("Wysyłanie przerwane. „Ponów” wyśle plik od początku.", "Sending stopped. Retry sends the file from the beginning.")
+
+    /// The unsent game that a waiting update or add-on needs first. Call with the lock held.
+    private func game(of it: Item) -> Item? {
+        let i = it.view.info
+        guard it.view.state == .waiting, !it.alone, [.patch, .dlc].contains(i.kind), !i.titleID.isEmpty else { return nil }
+        return items.first {
+            $0 !== it && [.game, .app].contains($0.view.info.kind) && $0.view.info.titleID == i.titleID
+                && $0.view.state != .done && $0.view.error != PS4Client.alreadyInstalled
+        }
+    }
+
+    /// Adds a package next to the waiting ones of the same title (game, update, add-ons), otherwise at the end. Call with the lock held.
+    private func place(_ new: Item) {
+        let t = new.view.info.titleID, k = new.view.info.kind.order
+        func same(_ o: Item) -> Bool { !t.isEmpty && o.view.state == .waiting && o.view.info.titleID == t }
+        if let i = items.firstIndex(where: { same($0) && $0.view.info.kind.order > k }) { items.insert(new, at: i) }
+        else if let i = items.lastIndex(where: same) { items.insert(new, at: i + 1) }
+        else { items.append(new) }
+    }
+
+    /// Makes the package the next one to send. Call with the lock held.
+    private func first(_ it: Item) {
+        guard let i = items.firstIndex(where: { $0 === it }) else { return }
+        items.remove(at: i)
+        items.insert(it, at: items.firstIndex { $0.view.state == .waiting } ?? i)
     }
 
     private static func bytes(_ it: Item) -> Int64 {
-        guard [.sending, .paused].contains(it.view.state) else { return it.view.bytes }
+        guard [.sending, .paused, .parked].contains(it.view.state) else { return it.view.bytes }
         let b = max(it.confirmed, it.view.bytes, it.path == nil ? 0 : it.coverage.total)
         return it.view.size > 0 ? min(b, it.view.size) : b
     }
@@ -229,7 +312,7 @@ public final class SendQueue: @unchecked Sendable {
         }
         if good.isEmpty && bad.isEmpty { bad.append(Problem("Nie ma tu plików PKG.", "There are no PKG files here.")) }
         // game, then update, then add-ons
-        let sorted = good.enumerated().sorted { ($0.element.view.info.kind.rawValue, $0.offset) < ($1.element.view.info.kind.rawValue, $1.offset) }.map(\.element)
+        let sorted = good.enumerated().sorted { ($0.element.view.info.kind.order, $0.offset) < ($1.element.view.info.kind.order, $1.offset) }.map(\.element)
         sync {
             for new in sorted {
                 // The same file again: replaces a finished or stopped entry, and isn't added twice to a waiting one.
@@ -240,7 +323,7 @@ public final class SendQueue: @unchecked Sendable {
                     }
                     items.remove(at: i).cancelled = true
                 }
-                items.append(new)
+                place(new)
                 log("Added: \(new.view.file), \(new.view.size) B")
             }
             save()
@@ -290,7 +373,27 @@ public final class SendQueue: @unchecked Sendable {
     }
 
     public func pause(_ id: String) { change(id) { if $0.view.state.isActive { $0.wantPause = true } } }
-    public func resume(_ id: String) { change(id) { $0.wantPause = false; self.hold = false } }
+    public func resume(_ id: String) {
+        change(id) {
+            $0.wantPause = false
+            self.hold = false
+            if $0.view.state == .parked { $0.skip = false; $0.view.state = .waiting; self.first($0) }
+        }
+    }
+
+    /// Leaves a paused package paused on the PS4 and goes on with the next one.
+    public func skip(_ id: String) { change(id) { if $0.view.state == .paused, $0.task != nil { $0.skip = true; self.hold = false } } }
+
+    /// Puts a waiting package in another waiting one's place.
+    public func move(_ id: String, to target: String) {
+        sync {
+            guard let i = items.firstIndex(where: { $0.view.id == id }), let j = items.firstIndex(where: { $0.view.id == target }),
+                  i != j, items[i].view.state == .waiting, items[j].view.state == .waiting else { return }
+            items.insert(items.remove(at: i), at: j)
+            save()
+            lock.broadcast()
+        }
+    }
 
     public func retry(_ id: String, link: String? = nil) throws {
         let u = try link.map(Links.parse)
@@ -299,18 +402,24 @@ public final class SendQueue: @unchecked Sendable {
             if let u, $0.view.isLink { $0.source = u; $0.view.file = Links.name(u); $0.view.info = PkgInfo(); $0.view.size = 0 }
             $0.cancelled = false
             SendQueue.reset($0)
+            self.first($0)
         }
     }
 
     public func link(_ id: String) -> String? { sync { items.first { $0.view.id == id }?.source?.absoluteString } }
 
     /// Sends despite the warning.
-    public func sendAnyway(_ id: String) { change(id) { if $0.view.state == .held { $0.force = true; SendQueue.reset($0) } } }
+    public func sendAnyway(_ id: String) { 
+        change(id) {
+            if $0.view.state == .held { $0.force = true; $0.cancelled = false; SendQueue.reset($0); self.first($0) }
+            else if self.game(of: $0) != nil { $0.alone = true; self.first($0) }
+        }
+    }
 
     private static func reset(_ it: Item) {
         it.view.state = .waiting
         it.view.error = nil; it.view.note = nil; it.view.bytes = 0; it.view.speed = 0
-        it.confirmed = 0; it.coverage = Coverage(); it.samples = []; it.wantPause = false
+        it.confirmed = 0; it.coverage = Coverage(); it.samples = []; it.wantPause = false; it.skip = false; it.task = nil; it.view.finishedAt = nil
     }
 
     /// Moves the package to the front of the queue.
@@ -342,6 +451,10 @@ public final class SendQueue: @unchecked Sendable {
             guard let i = items.firstIndex(where: { $0.view.id == id }) else { return }
             let it = items.remove(at: i)
             it.cancelled = true
+            if it.view.state == .parked, let t = it.task {
+                let ps4 = PS4Client(ip: it.taskIP, port: ps4Port)
+                DispatchQueue.global().async { ps4.drop(t) }
+            }
             if it.own, let p = it.path { try? FileManager.default.removeItem(at: p) }
             save()
             lock.broadcast()
@@ -355,13 +468,14 @@ public final class SendQueue: @unchecked Sendable {
     // MARK: Praca
 
     private struct Cancelled: Error {}
+    private struct Parked: Error {}
 
     private func work() {
         while true {
             lock.lock()
             var next: Item?
             while !stopped {
-                if !hold, let it = items.first(where: { $0.view.state == .waiting }) { next = it; break }
+                if !hold, let it = items.first(where: { $0.view.state == .waiting && game(of: $0) == nil }) { next = it; break }
                 lock.wait()
             }
             guard !stopped, let it = next, let c = console else {
@@ -380,19 +494,36 @@ public final class SendQueue: @unchecked Sendable {
     private func process(_ it: Item, _ c: Console) {
         do {
             try checkCancel(it)
-            if it.path == nil { try prepare(it) }
-            guard approve(it, c) else { return }
-            try send(it, c)
-            sync { it.view.state = .done; it.view.bytes = it.view.size; it.view.speed = 0; it.view.note = nil; save() }
+            if let task = sync({ it.taskIP == c.ip ? it.task : nil }) {
+                // parked earlier: the PS4 still has the task, so continue it
+                try watch(it, PS4Client(ip: c.ip, port: ps4Port), task, link: it.path == nil, paused: true)
+            } else {
+                if it.path == nil { try prepare(it) }
+                // a link shows what it is only now, and its game may still be waiting
+                let early: Bool = sync {
+                    it.view.state = .waiting
+                    if game(of: it) != nil { return true }
+                    it.view.state = .connecting
+                    return false
+                }
+                if early { return }
+                guard approve(it, c) else { return }
+                try send(it, c)
+            }
+            sync { it.view.state = .done; it.view.bytes = it.view.size; it.view.speed = 0; it.view.note = nil; it.view.finishedAt = Date(); it.task = nil; save() }
             log("Downloaded by the PS4: \(it.view.file)")
             finished(it)
+        } catch is Parked {
+            sync { it.view.state = .parked; it.view.speed = 0; it.view.note = nil; it.skip = false; save() }
+            log("Skipped for now: \(it.view.file)")
         } catch is Cancelled {
             sync {
                 it.token = ""
+                it.task = nil
                 guard !stopped, items.contains(where: { $0 === it }) else { return }
                 it.cancelled = false
                 it.view.state = .failed; it.view.note = nil; it.view.speed = 0
-                it.view.error = Problem("Wysyłanie przerwane. „Ponów” wyśle plik od początku.", "Sending stopped. Retry sends the file from the beginning.")
+                it.view.error = SendQueue.interrupted
                 save()
             }
             log("Cancelled: \(it.view.file)")
@@ -404,7 +535,7 @@ public final class SendQueue: @unchecked Sendable {
             }
         } catch {
             let p = error as? Problem ?? Problem("Nieoczekiwany błąd: \(error.localizedDescription)", "Unexpected error: \(error.localizedDescription)")
-            sync { it.view.state = .failed; it.view.error = p; it.view.note = nil; it.view.speed = 0; save() }
+            sync { it.view.state = .failed; it.view.error = p; it.view.note = nil; it.view.speed = 0; it.task = nil; save() }
             log("Error: \(it.view.file): \(p.en)")
             finished(it)
         }
@@ -422,7 +553,8 @@ public final class SendQueue: @unchecked Sendable {
 
     /// Checks the system version and completeness. false when the user must be asked.
     private func approve(_ it: Item, _ c: Console) -> Bool {
-        sync {
+        let space = sync({ it.force }) ? nil : PS4Client(ip: c.ip, port: ps4Port).freeSpace()
+        return sync {
             guard !it.force else { return true }
             let i = it.view.info
             if Firmware.tooOld(console: c.firmware, needs: i.firmware) {
@@ -431,6 +563,10 @@ public final class SendQueue: @unchecked Sendable {
             } else if it.path != nil, i.declaredSize > it.view.size {
                 it.view.error = Problem("Plik jest prawdopodobnie niepełny: ma mniej danych, niż podaje jego nagłówek.",
                                         "The file is probably incomplete: it has less data than its header states.")
+            } else if let space, it.view.size > space {
+                let (need, free, lack) = (Texts.size(it.view.size), Texts.size(space), Texts.size(it.view.size - space))
+                it.view.error = Problem("Na dysku PS4 brakuje \(lack). Pakiet ma \(need), a wolne jest \(free).",
+                                        "The PS4's drive is \(lack) short. The package is \(need) and \(free) is free.")
             } else { return true }
             it.view.state = .held
             it.view.note = nil
@@ -599,17 +735,18 @@ public final class SendQueue: @unchecked Sendable {
         log("The PS4 accepted task \(task): \(it.view.file)")
         sync {
             it.view.state = .sending
+            it.task = task; it.taskIP = c.ip
             if it.view.info.title.isEmpty, let t = r.json["title"] as? String { it.view.info.title = t }
         }
         try watch(it, ps4, task, link: path == nil)
     }
 
-    private func watch(_ it: Item, _ ps4: PS4Client, _ task: Int64, link: Bool) throws {
-        var paused = false, last: Int64 = -1, moved = Date(), unknown = 0, cmdTries = 0
+    private func watch(_ it: Item, _ ps4: PS4Client, _ task: Int64, link: Bool, paused start: Bool = false) throws {
+        var paused = start, last: Int64 = -1, moved = Date(), unknown = 0, cmdTries = 0
         while true {
-            let (cancel, want) = sync { () -> (Bool, Bool) in
-                if !it.cancelled && !stopped && it.wantPause == paused { lock.wait(until: Date().addingTimeInterval(tick)) }
-                return (it.cancelled, it.wantPause)
+            let (cancel, want, skip) = sync { () -> (Bool, Bool, Bool) in
+                if !it.cancelled && !stopped && !it.skip && it.wantPause == paused { lock.wait(until: Date().addingTimeInterval(tick)) }
+                return (it.cancelled, it.wantPause, it.skip)
             }
             if cancel {
                 // Stop the task on the PS4 first and only then cut its connections, so the installer can clean up.
@@ -618,6 +755,7 @@ public final class SendQueue: @unchecked Sendable {
                 throw Cancelled()
             }
             if sync({ stopped }) { throw Cancelled() }
+            if skip, paused { throw Parked() }
             if want != paused {
                 // The console sometimes ignores the first pause right after a resume, so keep retrying instead of giving up.
                 let ok = want ? ps4.pause(task) : ps4.resume(task)

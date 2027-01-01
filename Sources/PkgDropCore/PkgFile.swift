@@ -3,6 +3,16 @@ import Foundation
 public enum PkgKind: Int, Codable {
     case game = 0, patch, dlc, app, other
 
+    /// Place in the queue: what an update or add-on needs comes before it.
+    var order: Int {
+        switch self {
+        case .game, .app: return 0
+        case .patch: return 1
+        case .dlc: return 2
+        case .other: return 3
+        }
+    }
+
     public var label: String {
         switch self {
         case .game: return tr("Gra", "Game")

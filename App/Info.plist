@@ -22,4 +22,5 @@
 <key>LSHandlerRank</key><string>None</string>
 <key>LSItemContentTypes</key><array><string>com.apple.installer-package-archive</string><string>public.data</string></array>
 </dict></array>
+<key>UTExportedTypeDeclarations</key><array><dict><key>UTTypeIdentifier</key><string>io.github.mbudzio.pkgdrop.row</string><key>UTTypeDescription</key><string>PkgDrop queue row</string><key>UTTypeConformsTo</key><array><string>public.data</string></array></dict></array>
 </dict></plist>

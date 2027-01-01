@@ -129,6 +129,110 @@ final class CoreTests: XCTestCase {
         XCTAssertTrue(queue.snapshot().isEmpty)
     }
 
+    func titles() -> [String] { queue.snapshot().map(\.title) }
+
+    func testPackagesOfOneTitleStayTogether() throws {
+        queue.holdAll(true)
+        queue.add(files: [try file("a.pkg", TestPkg.make(title: "A", id: "AAAA00001")), try file("b.pkg", TestPkg.make(title: "B", id: "BBBB00001"))])
+        queue.add(files: [try file("ad.pkg", TestPkg.make(title: "A dlc", id: "AAAA00001", cat: "ac"))])
+        queue.add(files: [try file("ap.pkg", TestPkg.make(title: "A patch", id: "AAAA00001", cat: "gp"))])
+        XCTAssertEqual(titles(), ["A", "A patch", "A dlc", "B"])
+        let ids = queue.snapshot().map(\.id)
+        queue.move(ids[3], to: ids[0])
+        XCTAssertEqual(titles(), ["B", "A", "A patch", "A dlc"])
+        queue.move(ids[3], to: ids[2])
+        XCTAssertEqual(titles(), ["A", "A patch", "A dlc", "B"])
+    }
+
+    func testUpdateWaitsForItsGame() throws {
+        queue.add(files: [try file("a.pkg", TestPkg.make(title: "A", id: "AAAA00001", system: 0x11000000)),
+                          try file("ap.pkg", TestPkg.make(title: "A patch", id: "AAAA00001", cat: "gp")),
+                          try file("b.pkg", TestPkg.make(title: "B", id: "BBBB00001"))])
+        func item(_ t: String) -> QueueItem { queue.snapshot().first { $0.title == t }! }
+        let end = Date().addingTimeInterval(10)
+        while Date() < end, item("B").state != .done { usleep(20_000) }
+        XCTAssertEqual(item("B").state, .done)
+        XCTAssertEqual(item("A").state, .held)
+        XCTAssertEqual(item("A patch").state, .waiting)
+        XCTAssertTrue(item("A patch").blocked)
+        XCTAssertEqual(QueueGroup.split(queue.snapshot()).map(\.group), [.attention, .next, .sent])
+        queue.sendAnyway(item("A").id)
+        while Date() < end, item("A patch").state != .done { usleep(20_000) }
+        XCTAssertEqual(item("A").state, .done)
+        XCTAssertEqual(item("A patch").state, .done)
+        XCTAssertLessThan(item("A").finishedAt!, item("A patch").finishedAt!)
+    }
+
+    func testUpdateCanBeSentWithoutItsGame() throws {
+        queue.add(files: [try file("a.pkg", TestPkg.make(title: "A", system: 0x11000000)), try file("ap.pkg", TestPkg.make(title: "A patch", cat: "gp"))])
+        wait(.held)
+        XCTAssertTrue(queue.snapshot()[1].blocked)
+        queue.sendAnyway(queue.snapshot()[1].id)
+        let end = Date().addingTimeInterval(10)
+        while Date() < end, !queue.snapshot().contains(where: { $0.title == "A patch" && $0.state == .done }) { usleep(20_000) }
+        XCTAssertEqual(queue.snapshot().first { $0.title == "A patch" }?.state, .done)
+        XCTAssertEqual(queue.snapshot().first { $0.title == "A" }?.state, .held)
+    }
+
+    func testSkipPausedAndReturnToIt() throws {
+        ps4.delay = 0.05
+        let d = TestPkg.make(title: "A", id: "AAAA00001", size: 2_000_000)
+        queue.add(files: [try file("a.pkg", d), try file("b.pkg", TestPkg.make(title: "B", id: "BBBB00001"))])
+        let id = wait(.sending).id
+        queue.pause(id)
+        XCTAssertTrue(wait(.paused).canSkip)
+        queue.skip(id)
+        wait(.done, 1)
+        XCTAssertEqual(queue.snapshot()[0].state, .parked)
+        XCTAssertGreaterThan(queue.snapshot()[0].bytes, 0)
+        queue.resume(id)
+        wait(.done)
+        XCTAssertEqual(ps4.with { ps4.calls.filter { $0 == "install" }.count }, 2)
+        XCTAssertTrue(ps4.with { ps4.tasks.values.contains { $0.data == d } })
+    }
+
+    func testRemovingSkippedStopsItOnThePS4() throws {
+        ps4.delay = 0.05
+        queue.add(files: [try file("a.pkg", TestPkg.make(title: "A", id: "AAAA00001", size: 2_000_000)), try file("b.pkg", TestPkg.make(title: "B", id: "BBBB00001"))])
+        let id = wait(.sending).id
+        queue.pause(id)
+        wait(.paused)
+        queue.skip(id)
+        wait(.parked)
+        queue.cancel(id)
+        let end = Date().addingTimeInterval(5)
+        while Date() < end, !ps4.with({ ps4.calls.contains("unregister_task") }) { usleep(20_000) }
+        XCTAssertTrue(ps4.with { ps4.calls.contains("unregister_task") })
+    }
+
+    func testFreeSpace() throws {
+        ps4.space = (100_000, 500_000_000_000)
+        queue.add(files: [try file("a.pkg", TestPkg.make())])
+        let i = wait(.held)
+        XCTAssertTrue(i.error?.pl.contains("brakuje 200 KB") ?? false, i.error?.pl ?? "")
+        queue.sendAnyway(i.id)
+        wait(.done)
+        // an impossible answer is ignored
+        ps4.with { ps4.space = (421_640_000_000_000, 500_000_000_000_000) }
+        queue.clearFinished()
+        queue.add(files: [try file("b.pkg", TestPkg.make())])
+        wait(.done)
+    }
+
+    func testRetryIsNext() throws {
+        ps4.installReply = "{ \"status\": \"fail\", \"error_code\": 0x80990085 }"
+        queue.add(files: [try file("a.pkg", TestPkg.make(title: "A", id: "AAAA00001"))])
+        wait(.failed)
+        queue.holdAll(true)
+        queue.add(files: [try file("b.pkg", TestPkg.make(title: "B", id: "BBBB00001"))])
+        queue.add(files: [try file("c.pkg", TestPkg.make(title: "C", id: "CCCC00001"))])
+        try queue.retry(queue.snapshot()[0].id)
+        XCTAssertEqual(titles(), ["A", "B", "C"])
+        let all = queue.snapshot()
+        queue.move(all[0].id, to: all[2].id)
+        XCTAssertEqual(titles(), ["B", "C", "A"])
+    }
+
     func testQueueSurvivesRestart() throws {
         let a = try file("a.pkg", TestPkg.make(title: "A")), b = try file("b.pkg", TestPkg.make(title: "B"))
         queue.add(files: [a])
