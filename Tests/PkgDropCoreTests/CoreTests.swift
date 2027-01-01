@@ -515,6 +515,27 @@ final class CoreTests: XCTestCase {
         ps4 = again
     }
 
+    func testDownloadInTheBackgroundIsNoProblem() throws {
+        ps4.delay = 0.05
+        queue.add(files: [try file("a.pkg", TestPkg.make(size: 4_000_000))])
+        wait(.sending)
+        ps4.with { ps4.muteProgress = true }
+        func until(_ f: (QueueItem) -> Bool) -> Bool {
+            let end = Date().addingTimeInterval(4)
+            while Date() < end { if f(queue.snapshot()[0]) { return true }; usleep(10_000) }
+            return false
+        }
+        XCTAssertTrue(until { $0.background })
+        for _ in 0..<30 { XCTAssertNil(queue.snapshot()[0].note?.en); usleep(20_000) }
+        // now it really stops
+        ps4.with { for k in ps4.tasks.keys { ps4.tasks[k]!.paused = true } }
+        XCTAssertTrue(until { $0.note?.en.contains("has stopped") ?? false })
+        XCTAssertFalse(queue.snapshot()[0].background)
+        ps4.with { for k in ps4.tasks.keys { ps4.tasks[k]!.paused = false }; ps4.muteProgress = false; ps4.delay = 0 }
+        wait(.done)
+        XCTAssertFalse(queue.snapshot()[0].background)
+    }
+
     func testInstallerInBackgroundStillFinishes() throws {
         ps4.muteProgress = true
         queue.add(files: [try file("a.pkg", TestPkg.make(size: 1_000_000))])

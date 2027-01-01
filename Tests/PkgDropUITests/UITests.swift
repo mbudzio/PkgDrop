@@ -116,6 +116,12 @@ final class UITests: XCTestCase {
         model.update = Update(version: "9.9", notes: "", page: URL(string: "https://example.com")!, zip: URL(string: "https://example.com")!, sha256: nil)
         try shot(RootView(model: model), "1-aktualizacja", 960, 620, dark: true)
         model.update = nil
+        let before = model.items
+        model.items[0].state = .sending; model.items[0].note = nil; model.items[0].speed = 3_900_000; model.items[0].background = true
+        try shot(RootView(model: model), "1-w-tle", 960, 620, dark: true)
+        model.items[0].background = false; model.items[0].installing = true
+        try shot(RootView(model: model), "1-instaluje", 960, 620)
+        model.items = before
         model.settings.ready = false
         try shot(RootView(model: model), "3-start-1", 960, 640, dark: true)
         model.found = ["192.168.0.20", "192.168.0.24"]

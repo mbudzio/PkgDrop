@@ -2,6 +2,12 @@
 
 A heading that ends in "(pre-release)" creates a pre-release on GitHub. Removing the marker turns it into a regular release.
 
+## 2.2.1
+
+- Playing a game during a download no longer shows a red "installer isn't responding"
+  message. PkgDrop says that the PS4 is downloading in the background, and warns only
+  when the download really stops.
+
 ## 2.2
 
 - "Installed" appears only when the console confirms it. Until then the package shows

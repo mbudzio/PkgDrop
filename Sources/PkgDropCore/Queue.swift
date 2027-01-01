@@ -57,6 +57,8 @@ public struct QueueItem: Identifiable, Equatable {
     public var installing = false
     /// The console confirmed the installation.
     public var installed = false
+    /// The installer is asleep (for example during a game), but the console keeps downloading.
+    public var background = false
     /// Files that make up the package; more than one when it is split.
     public var pieces = 1
     public init() {}
@@ -517,7 +519,7 @@ public final class SendQueue: @unchecked Sendable {
         it.view.state = .waiting
         it.view.error = nil; it.view.note = nil; it.view.bytes = 0; it.view.speed = 0
         it.confirmed = 0; it.coverage = Coverage(); it.samples = []; it.wantPause = false; it.skip = false; it.task = nil; it.view.finishedAt = nil
-        it.view.installing = false; it.view.installed = false
+        it.view.installing = false; it.view.installed = false; it.view.background = false
     }
 
     /// Moves the package to the front of the queue.
@@ -661,7 +663,7 @@ public final class SendQueue: @unchecked Sendable {
     /// After the download: waits until the console reports the installation. false when it doesn't say.
     private func confirmInstall(_ it: Item, _ ps4: PS4Client) throws -> Bool {
         guard let task = sync({ () -> Int64? in
-            it.view.installing = true; it.view.bytes = it.view.size; it.view.speed = 0; it.view.note = nil
+            it.view.installing = true; it.view.background = false; it.view.bytes = it.view.size; it.view.speed = 0; it.view.note = nil
             return it.task
         }) else { return false }
         var last: PS4Client.Progress?, moved = Date()
@@ -976,9 +978,14 @@ public final class SendQueue: @unchecked Sendable {
             }
             if still > stalled { throw Problem("PS4 od dawna niczego nie pobiera. Spróbuj ponownie.", "The PS4 hasn't downloaded anything for a long time. Try again.") }
             sync {
+                // The console sleeps the installer while another app is open. As long as data flows, that is no problem.
+                it.view.background = !online && !paused && still <= 10 * tick
                 if Date() < it.noteUntil { return }
-                if !online {
-                    it.view.note = Problem("Instalator na PS4 nie odpowiada. Pobieranie może trwać dalej w tle.", "The installer on the PS4 isn't responding. The download may continue in the background.")
+                if it.view.background {
+                    it.view.note = nil
+                } else if !online {
+                    it.view.speed = 0
+                    it.view.note = Problem("Pobieranie stoi, a instalator na PS4 nie odpowiada. Wróć do niego na konsoli.", "The download has stopped and the installer on the PS4 isn't responding. Return to it on the console.")
                 } else if still > 10 * tick {
                     it.view.speed = 0
                     it.view.note = Problem("PS4 teraz niczego nie pobiera. Sprawdź jej powiadomienia.", "The PS4 isn't downloading right now. Check its notifications.")

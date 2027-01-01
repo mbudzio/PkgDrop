@@ -230,7 +230,7 @@ public enum Texts {
         case .held: return tr("Czeka na Twoją decyzję", "Waiting for your decision")
         case .fetching: return i.size > 0 ? tr("Mac pobiera z internetu: ", "The Mac is downloading: ") + p + rest : tr("Mac pobiera z internetu", "The Mac is downloading")
         case .connecting: return tr("Łączy z PS4", "Connecting to the PS4")
-        case .sending: return p + rest
+        case .sending: return p + rest + (i.background ? tr(", w tle", ", in the background") : "")
         case .paused, .parked: return tr("Wstrzymane, ", "Paused, ") + p
         case .done: return i.installed ? tr("Zainstalowano", "Installed") : tr("Wysłano", "Sent")
         case .failed: return tr("Nie wysłano", "Not sent")

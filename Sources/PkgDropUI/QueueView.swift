@@ -273,6 +273,11 @@ struct QueueRow: View {
                 }
             }
             .foregroundColor(.mute).monospacedDigit()
+            if item.background, item.note == nil {
+                Text(tr("PS4 pobiera w tle. Instalator jest uśpiony, więc pauza i przerwanie zadziałają po powrocie do niego.",
+                        "The PS4 is downloading in the background. The installer is asleep, so pause and stop work once you return to it."))
+                    .foregroundColor(.mute).fixedSize(horizontal: false, vertical: true)
+            }
             if let n = item.note { Text(n.text).foregroundColor(.bad).fixedSize(horizontal: false, vertical: true) }
         }
     }
