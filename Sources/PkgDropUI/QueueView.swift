@@ -16,7 +16,7 @@ struct QueueView: View {
         VStack(spacing: 0) {
             VStack(spacing: 12) {
                 if model.checked || model.console == nil, !model.online { ConnectionBanner(model: model) }
-                DropZone(model: model, over: over).frame(maxHeight: model.items.isEmpty ? .infinity : 162)
+                DropZone(model: model, over: over).frame(maxHeight: model.items.isEmpty ? .infinity : 184)
             }
             .padding(16)
             if !model.items.isEmpty {
@@ -153,29 +153,40 @@ struct DropZone: View {
     var over: Bool
     @State private var link = ""
     @State private var error: String?
+    @FocusState private var typing: Bool
 
     var body: some View {
         let empty = model.items.isEmpty
         VStack(spacing: empty ? 10 : 5) {
-            DropMark(over: over, size: empty ? 64 : 40)
-            Text(tr("Upuść tutaj pliki .PKG", "Drop .PKG files here")).font(.system(size: empty ? 22 : 17, weight: .bold)).padding(.top, empty ? 4 : 2)
-            Text(tr("Możesz dodać wiele plików naraz. Trafią do kolejki.", "You can add many files at once. They go to the queue.")).foregroundColor(.mute)
-            HStack(spacing: 8) {
-                Button { model.pickFiles() } label: { Label(tr("Wybierz pliki", "Choose files"), systemImage: "folder") }.buttonStyle(Secondary())
-                TextField(tr("Link HTTP lub GitHub", "HTTP or GitHub link"), text: $link).textFieldStyle(Field()).font(.system(size: 12, design: .monospaced)).frame(maxWidth: 270).onSubmit(send)
+            DropMark(over: over, size: empty ? 72 : 42)
+            Text(tr("Upuść tutaj pliki .PKG", "Drop .PKG files here")).font(.system(size: empty ? 26 : 19, weight: .bold)).padding(.top, empty ? 4 : 2)
+            Text(tr("Możesz dodać wiele plików naraz. Trafią do kolejki.", "You can add many files at once. They go to the queue.")).font(.system(size: empty ? 15 : 14)).foregroundColor(.mute)
+            HStack(spacing: 10) {
+                Button { model.pickFiles() } label: { Label(tr("Wybierz pliki", "Choose files"), systemImage: "folder").fontWeight(.medium) }.buttonStyle(Secondary(height: 40))
+                TextField("", text: $link, prompt: Text(tr("Link HTTP lub GitHub", "HTTP or GitHub link")).foregroundColor(.mute))
+                    .textFieldStyle(.plain).foregroundColor(.ink).focused($typing).onSubmit(send)
+                    .padding(.horizontal, 12).frame(maxWidth: 360).frame(height: 40)
+                    .background(RoundedRectangle(cornerRadius: 7).fill(Color.page))
+                    .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(typing ? Color.act : Color.mute.opacity(0.7), lineWidth: typing ? 2 : 1))
+                    .contentShape(Rectangle()).onTapGesture { typing = true }
                     .accessibilityLabel(Text(tr("Link do pliku lub projektu na GitHubie", "Link to a file or a GitHub project")))
-                Button(tr("Dodaj link", "Add link"), action: send).buttonStyle(Secondary()).disabled(link.trimmingCharacters(in: .whitespaces).isEmpty)
+                // Always looks active; with no link yet it moves the cursor to the field.
+                Button(action: send) { Text(tr("Dodaj link", "Add link")).fontWeight(.medium) }.buttonStyle(Secondary(height: 40))
             }
-            .padding(.top, empty ? 10 : 5)
+            .font(.system(size: 15))
+            .padding(.top, empty ? 12 : 6)
             if let error { Text(error).foregroundColor(.bad).lineLimit(2) }
         }
         .padding(.horizontal, 16).padding(.vertical, 8)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(RoundedRectangle(cornerRadius: 11).fill(over ? Color.soft : Color.surface))
         .overlay(RoundedRectangle(cornerRadius: 11).strokeBorder(over ? Color.act : Color.edge, style: StrokeStyle(lineWidth: over ? 2 : 1, dash: [6, 4])))
+        // macOS puts the cursor in the first field of a new window; here it should wait for a click.
+        .onAppear { DispatchQueue.main.async { typing = false } }
     }
 
     private func send() {
+        guard !link.trimmingCharacters(in: .whitespaces).isEmpty else { error = nil; typing = true; return }
         error = model.add(link: link)
         if error == nil { link = "" }
     }

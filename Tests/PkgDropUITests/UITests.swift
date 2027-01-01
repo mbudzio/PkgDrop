@@ -113,6 +113,9 @@ final class UITests: XCTestCase {
             }
         }
         model.page = .queue
+        model.update = Update(version: "9.9", notes: "", page: URL(string: "https://example.com")!, zip: URL(string: "https://example.com")!, sha256: nil)
+        try shot(RootView(model: model), "1-aktualizacja", 960, 620, dark: true)
+        model.update = nil
         model.settings.ready = false
         try shot(RootView(model: model), "3-start-1", 960, 640, dark: true)
         model.found = ["192.168.0.20", "192.168.0.24"]

@@ -2,6 +2,13 @@
 
 A heading that ends in "(pre-release)" creates a pre-release on GitHub. Removing the marker turns it into a regular release.
 
+## 2.0.1
+
+- Larger text and buttons in the drop zone, and a link field that is easier to see.
+- "Add link" is always clearly visible.
+- The cursor no longer starts in the link field.
+- "Check for updates" is now in the window too: under the version number and in About.
+
 ## 2.0
 
 - A new window with a sidebar: file queue, sending from the phone, event log, settings

@@ -78,6 +78,8 @@ public final class AppModel: ObservableObject {
     @Published var update: Update?
     @Published var updating = false
     @Published var updateAlert: String?
+    /// A check started by hand is running.
+    @Published var checkingUpdate = false
     @Published var testResult: String?
 
     let queue: SendQueue
@@ -261,7 +263,10 @@ public final class AppModel: ObservableObject {
     // MARK: Aktualizacje
 
     public func checkUpdate(manual: Bool = false) {
+        guard !checkingUpdate, !updating else { return }
+        checkingUpdate = manual
         Task {
+            defer { if manual { self.checkingUpdate = false } }
             let u: Update?
             do { u = try await Updater.check(current: AppModel.version) } catch {
                 if manual { self.updateAlert = (error as? Problem)?.text ?? Updater.unreachable.text }

@@ -8,6 +8,10 @@ public struct Update: Sendable {
     public let page: URL
     public let zip: URL
     public let sha256: URL?
+
+    public init(version: String, notes: String, page: URL, zip: URL, sha256: URL?) {
+        self.version = version; self.notes = notes; self.page = page; self.zip = zip; self.sha256 = sha256
+    }
 }
 
 /// Checks GitHub Releases for a newer build and installs it in place.

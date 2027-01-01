@@ -96,6 +96,7 @@ struct SettingsPage: View {
 }
 
 struct AboutPage: View {
+    @ObservedObject var model: AppModel
     static let repo = "https://github.com/mbudzio/PkgDrop"
 
     var body: some View {
@@ -112,6 +113,10 @@ struct AboutPage: View {
                     "Sends .pkg files to a PS4 on the local network. For homebrew and copies of your own games."))
                 .foregroundColor(.mute).fixedSize(horizontal: false, vertical: true)
             VStack(spacing: 0) {
+                SettingLine(tr("Aktualizacje", "Updates"), tr("PkgDrop sprawdza je też sam przy każdym uruchomieniu.", "PkgDrop also checks by itself every time it opens.")) {
+                    UpdateButton(model: model, prominent: true)
+                }
+                Hairline()
                 link(tr("Kod źródłowy i wydania", "Source code and releases"), "", tr("Otwórz GitHub", "Open GitHub"), "")
                 Hairline()
                 link(tr("Zgłoś błąd lub pytanie", "Report a problem or question"), "", "GitHub Issues", "/issues")

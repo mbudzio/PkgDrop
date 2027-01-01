@@ -43,7 +43,7 @@ struct MainView: View {
                 case .phone: PageFrame(tr("Wysyłanie z telefonu", "Sending from the phone")) { PhoneSection(model: model) }
                 case .log: PageFrame(tr("Dziennik zdarzeń", "Event log"), scrolls: false) { LogPage() }
                 case .settings: PageFrame(tr("Ustawienia", "Settings")) { SettingsPage(model: model) }
-                case .about: PageFrame(tr("O programie", "About")) { AboutPage() }
+                case .about: PageFrame(tr("O programie", "About")) { AboutPage(model: model) }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -85,7 +85,8 @@ struct Sidebar: View {
                 Text("PkgDrop").font(.system(size: 16, weight: .bold))
                 Text("v" + AppModel.version).font(.system(size: 12)).monospacedDigit().foregroundColor(.mute)
             }
-            .padding(.top, 48).padding(.horizontal, 4).padding(.bottom, 20)
+            .padding(.top, 48).padding(.horizontal, 4)
+            UpdateButton(model: model, prominent: false).padding(.leading, 32).padding(.top, 3).padding(.bottom, 16)
             Text(tr("KONSOLE", "CONSOLES")).font(.system(size: 11, weight: .semibold)).foregroundColor(.mute).padding(.horizontal, 4).padding(.bottom, 6)
             console
             Hairline().padding(.vertical, 14)
@@ -187,6 +188,29 @@ struct TopBar: View {
                 .help(tr("Ustawienia (⌘,)", "Settings (⌘,)")).accessibilityLabel(Text(tr("Ustawienia", "Settings")))
         }
         .padding(.horizontal, 16)
+    }
+}
+
+/// Looks for a new version, and installs it once one is found.
+struct UpdateButton: View {
+    @ObservedObject var model: AppModel
+    /// A bordered button instead of a text link.
+    var prominent: Bool
+
+    var body: some View {
+        if model.updating || model.checkingUpdate {
+            HStack(spacing: 6) {
+                ProgressView().controlSize(.small)
+                Text(model.updating ? tr("Aktualizuję…", "Updating…") : tr("Sprawdzam…", "Checking…")).foregroundColor(.mute)
+            }
+            .frame(height: 26)
+        } else if let u = model.update {
+            Button(tr("Zaktualizuj do \(u.version)", "Update to \(u.version)")) { model.runUpdate() }.buttonStyle(Primary(height: 26))
+        } else if prominent {
+            Button(tr("Sprawdź aktualizacje", "Check for updates")) { model.checkUpdate(manual: true) }.buttonStyle(Secondary())
+        } else {
+            Button(tr("Sprawdź aktualizacje", "Check for updates")) { model.checkUpdate(manual: true) }.buttonStyle(Plain())
+        }
     }
 }
 
