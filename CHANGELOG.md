@@ -2,6 +2,13 @@
 
 A heading that ends in "(pre-release)" creates a pre-release on GitHub. Removing the marker turns it into a regular release.
 
+## 2.2.2
+
+- A pasted link is always visible, in the light and dark theme. Formatting, spaces and
+  line breaks copied along with it are removed.
+- Pasting a long link no longer slows the app down, and the link field is wider.
+- Package icons are decoded once instead of on every refresh of the list.
+
 ## 2.2.1
 
 - Playing a game during a download no longer shows a red "installer isn't responding"

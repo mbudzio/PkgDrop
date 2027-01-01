@@ -141,9 +141,20 @@ struct Brand: View {
 struct PkgIcon: View {
     var data: Data?
     var size: CGFloat
+
+    private static let ready = NSCache<NSData, NSImage>()
+
+    /// Decoded once: the list is redrawn twice a second during a transfer.
+    private static func image(_ d: Data) -> NSImage? {
+        if let i = ready.object(forKey: d as NSData) { return i }
+        guard let i = NSImage(data: d) else { return nil }
+        ready.setObject(i, forKey: d as NSData)
+        return i
+    }
+
     var body: some View {
         Group {
-            if let data, let i = NSImage(data: data) {
+            if let data, let i = PkgIcon.image(data) {
                 Image(nsImage: i).resizable().interpolation(.high).aspectRatio(contentMode: .fill)
             } else {
                 ZStack {

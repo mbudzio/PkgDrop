@@ -153,7 +153,7 @@ struct DropZone: View {
     var over: Bool
     @State private var link = ""
     @State private var error: String?
-    @FocusState private var typing: Bool
+    @State private var typing = false
 
     var body: some View {
         let empty = model.items.isEmpty
@@ -163,13 +163,9 @@ struct DropZone: View {
             Text(tr("Możesz dodać wiele plików naraz. Trafią do kolejki.", "You can add many files at once. They go to the queue.")).font(.system(size: empty ? 15 : 14)).foregroundColor(.mute)
             HStack(spacing: 10) {
                 Button { model.pickFiles() } label: { Label(tr("Wybierz pliki", "Choose files"), systemImage: "folder").fontWeight(.medium) }.buttonStyle(Secondary(height: 40))
-                TextField("", text: $link, prompt: Text(tr("Link HTTP lub GitHub", "HTTP or GitHub link")).foregroundColor(.mute))
-                    .textFieldStyle(.plain).foregroundColor(.ink).focused($typing).onSubmit(send)
-                    .padding(.horizontal, 12).frame(maxWidth: 360).frame(height: 40)
-                    .background(RoundedRectangle(cornerRadius: 7).fill(Color.page))
-                    .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(typing ? Color.act : Color.mute.opacity(0.7), lineWidth: typing ? 2 : 1))
-                    .contentShape(Rectangle()).onTapGesture { typing = true }
-                    .accessibilityLabel(Text(tr("Link do pliku lub projektu na GitHubie", "Link to a file or a GitHub project")))
+                LinkField(text: $link, typing: $typing, hint: tr("Link HTTP lub GitHub", "HTTP or GitHub link"),
+                          label: tr("Link do pliku lub projektu na GitHubie", "Link to a file or a GitHub project"), size: 15, height: 40, send: send)
+                    .frame(maxWidth: 520)
                 // Always looks active; with no link yet it moves the cursor to the field.
                 Button(action: send) { Text(tr("Dodaj link", "Add link")).fontWeight(.medium) }.buttonStyle(Secondary(height: 40))
             }
@@ -181,8 +177,6 @@ struct DropZone: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(RoundedRectangle(cornerRadius: 11).fill(over ? Color.soft : Color.surface))
         .overlay(RoundedRectangle(cornerRadius: 11).strokeBorder(over ? Color.act : Color.edge, style: StrokeStyle(lineWidth: over ? 2 : 1, dash: [6, 4])))
-        // macOS puts the cursor in the first field of a new window; here it should wait for a click.
-        .onAppear { DispatchQueue.main.async { typing = false } }
     }
 
     private func send() {

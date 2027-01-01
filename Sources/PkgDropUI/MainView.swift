@@ -274,14 +274,15 @@ struct LinkForm: View {
     @ObservedObject var model: AppModel
     var done: () -> Void = {}
     @State private var text = ""
+    @State private var typing = false
     @State private var error: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(tr("Link do pliku lub projektu na GitHubie", "Link to a file or a GitHub project")).fontWeight(.medium)
             HStack(spacing: 8) {
-                TextField("https://", text: $text).textFieldStyle(Field()).onSubmit(send)
-                    .accessibilityLabel(Text(tr("Link do pliku lub projektu na GitHubie", "Link to a file or a GitHub project")))
+                LinkField(text: $text, typing: $typing, hint: "https://", label: tr("Link do pliku lub projektu na GitHubie", "Link to a file or a GitHub project"),
+                          ready: true, send: send)
                 Button(tr("Dodaj link", "Add link"), action: send).buttonStyle(Secondary()).disabled(text.trimmingCharacters(in: .whitespaces).isEmpty)
             }
             if let error { Text(error).foregroundColor(.bad).fixedSize(horizontal: false, vertical: true) }

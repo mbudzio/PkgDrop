@@ -134,6 +134,86 @@ final class UITests: XCTestCase {
         Language.system.activate()
     }
 
+    private func find<T: NSView>(_ t: T.Type, in v: NSView) -> T? {
+        if let f = v as? T { return f }
+        for s in v.subviews { if let f = find(t, in: s) { return f } }
+        return nil
+    }
+
+    /// The field as it was up to 2.2.1, to compare with.
+    private struct OldField: View {
+        @State var link = ""
+        var body: some View {
+            TextField("", text: $link, prompt: Text("Link")).textFieldStyle(.plain).foregroundColor(.ink).font(.system(size: 15))
+                .padding(.horizontal, 12).frame(width: 360, height: 40).background(Color.page).frame(maxWidth: .infinity, maxHeight: .infinity).background(Color.surface)
+        }
+    }
+
+    /// Pastes like ⌘V does, draws the window and returns the editor's text, the seconds it took and how many pixels of the field have the text's color.
+    private func paste<V: View>(_ s: String, into v: V, _ name: String, _ w: CGFloat, _ h: CGFloat, dark: Bool) throws -> (String, Double, Int) {
+        let win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: w, height: h), styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
+        win.isReleasedWhenClosed = false
+        win.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        let host = NSHostingView(rootView: v)
+        win.contentView = host
+        win.setContentSize(NSSize(width: w, height: h))
+        win.makeKeyAndOrderFront(nil)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+        let field = try XCTUnwrap(find(NSTextField.self, in: host))
+        XCTAssertTrue(win.makeFirstResponder(field))
+        let editor = try XCTUnwrap(field.currentEditor() as? NSTextView)
+        NSPasteboard.general.clearContents()
+        // A browser copies black, formatted text next to the plain one.
+        let rich = NSAttributedString(string: s, attributes: [.foregroundColor: dark ? NSColor.black : NSColor.white])
+        NSPasteboard.general.writeObjects([rich])
+        let start = Date()
+        editor.paste(nil)
+        host.layoutSubtreeIfNeeded()
+        host.displayIfNeeded()
+        let took = Date().timeIntervalSince(start)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+        let box = field.convert(field.bounds, to: host)
+        let rep = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: box))
+        host.cacheDisplay(in: box, to: rep)
+        var lit = 0
+        for x in 0..<rep.pixelsWide { for y in 0..<rep.pixelsHigh {
+            guard let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB), c.alphaComponent > 0.5 else { continue }
+            if dark ? c.brightnessComponent > 0.75 : c.brightnessComponent < 0.35 { lit += 1 }
+        } }
+        let all = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        host.cacheDisplay(in: host.bounds, to: all)
+        try XCTUnwrap(all.representation(using: .png, properties: [:])).write(to: out.appendingPathComponent(name + ".png"))
+        let text = editor.string
+        win.orderOut(nil)
+        return (text, took, lit)
+    }
+
+    func testPastedLinkIsVisible() throws {
+        let short = "https://example.com/files/RetroArch_1.19.pkg"
+        let long = "https://example.com/files/" + String(repeating: "a1b2c3d4", count: 400) + "/RetroArch_1.19.pkg?token=" + String(repeating: "x9", count: 300)
+        model.items = demo()
+        for dark in [true, false] {
+            let t = dark ? "-ciemny" : ""
+            for (n, s) in [("krotki", short), ("dlugi", long), ("linia", "\n" + short + "\n")] {
+                let old = try paste(s, into: OldField(), "7-stare-" + n + t, 480, 120, dark: dark)
+                print("PASTE old \(n)\(t): \(Int(old.1 * 1000)) ms, \(old.2) px")
+                let new = try paste(s, into: RootView(model: model), "7-link-" + n + t, 1080, 720, dark: dark)
+                print("PASTE new \(n)\(t): \(Int(new.1 * 1000)) ms, \(new.2) px")
+                XCTAssertEqual(new.0, n == "dlugi" ? long : short)
+                XCTAssertGreaterThan(new.2, 200, n + t)
+                XCTAssertLessThan(new.1, 0.5, n + t)
+            }
+            let form = try paste(short, into: LinkForm(model: model).padding(18).frame(width: 440).background(Color.surface), "7-okienko" + t, 440, 110, dark: dark)
+            XCTAssertEqual(form.0, short)
+            XCTAssertGreaterThan(form.2, 200)
+        }
+    }
+
+    func testLinkCleaning() {
+        XCTAssertEqual(LinkField.clean(" \n\r\n  https://a.b/c.pkg \nsecond"), "https://a.b/c.pkg")
+        XCTAssertEqual(LinkField.clean(" \n "), "")
+    }
+
     func testSettingsSurviveMissingFields() throws {
         let s = try JSONDecoder().decode(Settings.self, from: Data(#"{"consoles":[],"phone":true}"#.utf8))
         XCTAssertTrue(s.phone)
