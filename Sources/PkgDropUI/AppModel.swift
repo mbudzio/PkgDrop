@@ -199,14 +199,16 @@ public final class AppModel: ObservableObject {
         let ip = c.ip
         testResult = tr("Sprawdzam…", "Checking…")
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let reachable = Net.isOpen(ip, PS4Client.defaultPort, timeout: 2)
+            let status = PS4Client(ip: ip).status()
             let mac = Net.localIP(toward: ip)
             func net(_ s: String) -> String { s.split(separator: ".").prefix(3).joined(separator: ".") }
             DispatchQueue.main.async {
                 guard let self else { return }
                 var out = [String]()
-                out.append((reachable ? "✓ " : "✗ ") + tr("Konsola \(ip):\(PS4Client.defaultPort) — ", "Console \(ip):\(PS4Client.defaultPort) — ")
-                           + (reachable ? tr("odpowiada", "responding") : tr("brak odpowiedzi", "no response")))
+                out.append((status == .ready ? "✓ " : "✗ ") + tr("Konsola \(ip):\(PS4Client.defaultPort) — ", "Console \(ip):\(PS4Client.defaultPort) — ")
+                           + (status == .ready ? tr("instalator odpowiada", "installer responding")
+                              : status == .silent ? tr("port otwarty, ale instalator nie odpowiada", "port open, but the installer isn't responding")
+                              : tr("brak odpowiedzi", "no response")))
                 if let mac {
                     let same = net(mac) == net(ip)
                     out.append((same ? "✓ " : "⚠ ") + tr("Adres Maca dla tej konsoli: \(mac)", "Mac address toward this console: \(mac)"))
@@ -216,7 +218,11 @@ public final class AppModel: ObservableObject {
                     out.append("✗ " + tr("Nie udało się ustalić adresu Maca do tej konsoli — sprawdź kabel/Wi-Fi.",
                                          "Couldn't determine the Mac's address toward this console — check the cable/Wi-Fi."))
                 }
-                if !reachable { out.append(tr("Otwórz Remote PKG Installer na ekranie PS4 i sprawdź jej połączenie sieciowe.",
+                if status == .silent {
+                    out.append(tr("Wróć na PS4 do Remote PKG Installer i zostaw go na ekranie. Jeśli jego log pokazuje błąd sceNetBind, port zajmuje inna aplikacja: uruchom PS4 ponownie i otwórz instalator jako pierwszy.",
+                                  "Return to Remote PKG Installer on the PS4 and keep it on screen. If its log shows an sceNetBind error, another app is using the port: restart the PS4 and open the installer first."))
+                }
+                if status == .closed { out.append(tr("Otwórz Remote PKG Installer na ekranie PS4 i sprawdź jej połączenie sieciowe.",
                                               "Open Remote PKG Installer on the PS4 and check its network connection.")) }
                 self.testResult = out.joined(separator: "\n")
             }

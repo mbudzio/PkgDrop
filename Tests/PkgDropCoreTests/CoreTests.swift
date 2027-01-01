@@ -13,7 +13,7 @@ final class CoreTests: XCTestCase {
         ps4 = try FakePS4()
         queue = SendQueue(folder: dir.appendingPathComponent("kopie"))
         queue.ps4Port = ps4.server.port
-        queue.tick = 0.05; queue.retryDelay = 0.2; queue.silence = 0.5; queue.keepOwn = 0.1
+        queue.tick = 0.05; queue.retryDelay = 0.2; queue.silence = 0.5; queue.keepOwn = 0.1; queue.settle = 0.5
         remote = Remote(queue: queue)
         try remote.start(ports: [0])
         queue.use(Console(name: "Test", ip: "127.0.0.1", firmware: "9.00"))
@@ -119,6 +119,34 @@ final class CoreTests: XCTestCase {
         wait(.done)
         XCTAssertTrue(ps4.with { ps4.calls.contains("unregister_task") })
         XCTAssertEqual(ps4.with { ps4.calls.filter { $0 == "install" }.count }, 2)
+    }
+
+    func testStuckFinishedTaskIsClearedAndSentAgain() throws {
+        ps4.duplicateOnce = true
+        ps4.tasks[77] = .init(data: Data(count: 10), total: 10)
+        queue.add(files: [try file("a.pkg", TestPkg.make())])
+        wait(.done)
+        XCTAssertNil(ps4.with { ps4.tasks[77] })
+        XCTAssertEqual(ps4.with { ps4.calls.filter { $0 == "install" }.count }, 2)
+    }
+
+    func testRunningInstallationIsLeftAlone() throws {
+        ps4.duplicateOnce = true
+        ps4.tasks[77] = .init(data: Data(count: 10), total: 10, installing: true)
+        queue.add(files: [try file("a.pkg", TestPkg.make())])
+        XCTAssertTrue(wait(.failed).error?.en.contains("already downloaded") ?? false)
+        XCTAssertNotNil(ps4.with { ps4.tasks[77] })
+        XCTAssertFalse(ps4.with { ps4.calls.contains("unregister_task") })
+    }
+
+    func testInstallerStatus() throws {
+        XCTAssertEqual(PS4Client(ip: "127.0.0.1", port: ps4.server.port).status(), .ready)
+        let other = HTTPServer { _, c in c.keepAlive = false; c.send(200, Data("hello".utf8)) }
+        try other.start(ports: [0])
+        XCTAssertEqual(PS4Client(ip: "127.0.0.1", port: other.port).status(), .silent)
+        let port = other.port
+        other.stop()
+        XCTAssertEqual(PS4Client(ip: "127.0.0.1", port: port).status(), .closed)
     }
 
     func testErrorsAreExplained() throws {

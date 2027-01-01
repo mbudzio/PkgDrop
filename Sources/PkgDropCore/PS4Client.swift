@@ -11,7 +11,19 @@ public struct PS4Client {
 
     public let ip: String
     public let port: UInt16
+    /// How long a fully downloaded task must stand still before it counts as stuck.
+    var settle = 20.0
     public init(ip: String, port: UInt16 = PS4Client.defaultPort) { self.ip = ip; self.port = port }
+
+    public enum Status { case ready, closed, silent }
+
+    /// Tells a working installer from a port that is merely open: a suspended app, or another program using it.
+    public func status() -> Status {
+        guard let s = Socket.connect(ip, port, timeout: 2) else { return .closed }
+        s.close()
+        let r = try? call("is_exists", ["title_id": "CUSA00000"], timeout: 5)
+        return r?.json["status"] is String ? .ready : .silent
+    }
 
     static let offline = Problem("Otwórz na PS4 Remote PKG Installer (np. NextGen) i zostaw go na ekranie. Jeśli już jest otwarty, sprawdź, czy PkgDrop ma dostęp do sieci lokalnej w Ustawieniach systemowych Maca.",
                                  "On the PS4, open Remote PKG Installer (e.g. NextGen) and leave it on screen. If it's already open, check that PkgDrop has Local Network access in the Mac's System Settings.")
@@ -23,7 +35,10 @@ public struct PS4Client {
         func int(_ k: String) -> Int64? { (json[k] as? NSNumber)?.int64Value }
     }
 
-    struct Progress { var error: UInt32; var done: Int64; var total: Int64 }
+    struct Progress: Equatable {
+        var error: UInt32; var done: Int64; var total: Int64
+        var preparing: Int64 = 0, copied: Int64 = 0
+    }
 
     func call(_ path: String, _ body: [String: Any], timeout: Double = 60) throws -> Reply {
         guard let s = Socket.connect(ip, port, timeout: min(timeout, 5)) else { throw PS4Client.offline }
@@ -76,7 +91,8 @@ public struct PS4Client {
         guard r.ok else { return nil }
         return Progress(error: UInt32(truncatingIfNeeded: r.int("error") ?? 0),
                         done: r.int("transferred_total") ?? r.int("transferred") ?? 0,
-                        total: r.int("length_total") ?? r.int("length") ?? 0)
+                        total: r.int("length_total") ?? r.int("length") ?? 0,
+                        preparing: r.int("preparing_percent") ?? 0, copied: r.int("local_copy_percent") ?? 0)
     }
 
     func pause(_ task: Int64) -> Bool { (try? call("pause_task", ["task_id": task], timeout: 10))?.ok ?? false }
@@ -92,7 +108,18 @@ public struct PS4Client {
         return (try? call("unregister_task", ["task_id": task], timeout: 10))?.ok ?? false
     }
 
-    /// Removes an interrupted task for the same package from the PS4. Leaves a running download alone.
+    /// True when a fully downloaded task is still installing or has just finished; false when it stands still.
+    private func finishing(_ task: Int64, _ start: Progress) throws -> Bool {
+        for _ in 0..<5 {
+            Thread.sleep(forTimeInterval: settle / 5)
+            guard let now = try progress(task) else { return true }
+            if now.error != 0 { return false }
+            if now != start { return true }
+        }
+        return false
+    }
+
+    /// Removes an interrupted or stuck task for the same package from the PS4. Leaves a running download or installation alone.
     func clearDuplicate(contentID: String) throws -> Bool {
         guard contentID.count == 36 else { return false }
         for sub in [6, 8, 7, 9] {
@@ -100,6 +127,7 @@ public struct PS4Client {
             guard r.ok, let task = r.int("task_id"), task >= 0 else { continue }
             if let a = try progress(task), a.error == 0 {
                 if a.total > 0, a.done >= a.total {
+                    guard try finishing(task, a) else { return drop(task) }
                     throw Problem("PS4 już pobrała ten pakiet. Sprawdź w jej powiadomieniach, czy instalacja się skończyła.",
                                   "The PS4 has already downloaded this package. Check its notifications to see if the installation finished.")
                 }

@@ -2,6 +2,14 @@
 
 A heading that ends in "(pre-release)" creates a pre-release on GitHub. Removing the marker turns it into a regular release.
 
+## 1.0.8
+
+- A package that was fully downloaded but never installed no longer blocks sending
+  it again: PkgDrop makes sure the PS4 isn't still installing it, removes the stuck
+  task and resends the file.
+- "Test connection" now checks that the installer actually answers, not just that
+  its port is open, and explains what to do when another app is using the port.
+
 ## 1.0.7
 
 - Safer updates: the current app is kept until the new one is in place, and an

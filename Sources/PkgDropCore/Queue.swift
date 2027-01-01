@@ -74,6 +74,7 @@ public final class SendQueue: @unchecked Sendable {
     public var onFinish: ((QueueItem) -> Void)?
     var ps4Port = PS4Client.defaultPort
     var tick = 2.0, retryDelay = 5.0, silence = 30.0, stalled = 1800.0, keepOwn = 120.0
+    var settle = 20.0
 
     private let lock = NSCondition()
     private var items: [Item] = []
@@ -454,7 +455,8 @@ public final class SendQueue: @unchecked Sendable {
 
     private func send(_ it: Item, _ c: Console) throws {
         try checkCancel(it)
-        let ps4 = PS4Client(ip: c.ip, port: ps4Port)
+        var ps4 = PS4Client(ip: c.ip, port: ps4Port)
+        ps4.settle = settle
         let path = sync { it.path }, source = sync { it.source }
         let url: String
         if let path {
@@ -471,8 +473,13 @@ public final class SendQueue: @unchecked Sendable {
         var r = try ps4.install(url)
         // A duplicate task, or a leftover partial file from an interrupted send, blocks
         // a new task. Clear the old one for this package and try once more.
-        if let c = r.code, c == PS4Client.duplicate || c == PS4Client.leftover,
-           try ps4.clearDuplicate(contentID: it.view.info.contentID) { r = try ps4.install(url) }
+        if let c = r.code, c == PS4Client.duplicate || c == PS4Client.leftover {
+            sync { it.view.note = Problem("Sprawdzam poprzednie zadanie tego pakietu na PS4…", "Checking this package's earlier task on the PS4…") }
+            let cleared = try ps4.clearDuplicate(contentID: it.view.info.contentID)
+            sync { it.view.note = nil }
+            try checkCancel(it)
+            if cleared { r = try ps4.install(url) }
+        }
         guard r.ok else {
             if path == nil, r.code == nil {
                 // the console can't download from this address, so the Mac does it

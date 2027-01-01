@@ -36,7 +36,7 @@ enum TestPkg {
 
 /// Udaje Remote Package Installer: pobiera pakiet z podanego adresu, fragmentami i z dopisanymi parametrami.
 final class FakePS4 {
-    struct Task { var url = ""; var data = Data(); var total = 0; var paused = false; var gone = false; var error = 0; var cid = "" }
+    struct Task { var url = ""; var data = Data(); var total = 0; var paused = false; var gone = false; var error = 0; var cid = ""; var installing = false; var copied = 0 }
     var server: HTTPServer!
     let lock = NSLock()
     var tasks: [Int: Task] = [:]
@@ -82,8 +82,11 @@ final class FakePS4 {
             say("{ \"status\": \"success\", \"task_id\": \(t), \"title\": \"\(info.title)\" }\n")
         case "get_task_progress":
             if with({ muteProgress }) { c.socket.shutdown(); return }
-            guard let t = with({ tasks[id] }) else { return say("{ \"status\": \"fail\", \"error_code\": 0x80990010 }\n") }
-            say(String(format: "{ \"status\": \"success\", \"bits\": 0x0, \"error\": %d, \"length\": 0x%X, \"transferred\": 0x%X, \"length_total\": 0x%X, \"transferred_total\": 0x%X, \"num_index\": 0, \"rest_sec\": 1 }\n", t.error, t.total, t.data.count, t.total, t.data.count))
+            guard let t = with({ () -> Task? in
+                if tasks[id]?.installing == true { tasks[id]?.copied += 1 }
+                return tasks[id]
+            }) else { return say("{ \"status\": \"fail\", \"error_code\": 0x80990010 }\n") }
+            say(String(format: "{ \"status\": \"success\", \"bits\": 0x0, \"error\": %d, \"length\": 0x%X, \"transferred\": 0x%X, \"length_total\": 0x%X, \"transferred_total\": 0x%X, \"num_index\": 0, \"rest_sec\": 1, \"local_copy_percent\": %d }\n", t.error, t.total, t.data.count, t.total, t.data.count, t.copied))
         case "find_task": say("{ \"status\": \"success\", \"task_id\": 77 }")
         case "pause_task": with { tasks[id]?.paused = true }; say(ok)
         case "resume_task": with { tasks[id]?.paused = false }; say(ok)
