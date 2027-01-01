@@ -47,6 +47,9 @@ public final class AppModel: ObservableObject {
     @Published var serverError: String?
     @Published var searching = false
     @Published var found: [String]?
+    @Published var update: Update?
+    @Published var updating = false
+    @Published var updateAlert: String?
 
     let queue: SendQueue
     let remote: Remote
@@ -78,6 +81,7 @@ public final class AppModel: ObservableObject {
         RunLoop.main.add(t, forMode: .common)
         timer = t
         refresh()
+        checkUpdate()
     }
 
     static var version: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0" }
@@ -168,6 +172,33 @@ public final class AppModel: ObservableObject {
     }
 
     func act(_ f: (SendQueue) -> Void) { f(queue); refresh() }
+
+    // MARK: Aktualizacje
+
+    func checkUpdate(manual: Bool = false) {
+        Task {
+            let u = await Updater.check(current: AppModel.version)
+            self.update = u
+            if manual, u == nil {
+                self.updateAlert = tr("Masz już najnowszą wersję (\(AppModel.version)).", "You're already on the latest version (\(AppModel.version)).")
+            }
+        }
+    }
+
+    func runUpdate() {
+        guard let u = update, !updating else { return }
+        updating = true
+        Task {
+            do {
+                let app = try await Updater.fetch(u)
+                try Updater.apply(newApp: app)
+                NSApp.terminate(nil)
+            } catch {
+                self.updating = false
+                self.updateAlert = (error as? Problem)?.text ?? tr("Aktualizacja się nie powiodła.", "The update failed.")
+            }
+        }
+    }
 
     func search() {
         guard !searching else { return }

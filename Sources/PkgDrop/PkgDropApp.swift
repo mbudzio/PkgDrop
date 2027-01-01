@@ -27,6 +27,9 @@ struct PkgDropApp: App {
             .windowStyle(.hiddenTitleBar)
             .defaultSize(width: 960, height: 640)
             .commands {
+                CommandGroup(after: .appInfo) {
+                    Button(tr("Sprawdź aktualizacje…", "Check for Updates…")) { model.checkUpdate(manual: true) }
+                }
                 CommandGroup(replacing: .appSettings) {
                     Button(tr("Ustawienia…", "Settings…")) { openWindow(id: "settings") }.keyboardShortcut(",")
                 }

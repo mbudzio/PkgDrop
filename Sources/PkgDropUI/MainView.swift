@@ -20,12 +20,16 @@ public struct RootView: View {
         .alert(tr("Nie dodano wszystkich plików", "Some files weren't added"), isPresented: Binding(get: { model.message != nil }, set: { if !$0 { model.message = nil } })) {
             Button("OK") {}
         } message: { Text(model.message ?? "") }
+        .alert(tr("Aktualizacja", "Update"), isPresented: Binding(get: { model.updateAlert != nil }, set: { if !$0 { model.updateAlert = nil } })) {
+            Button("OK") {}
+        } message: { Text(model.updateAlert ?? "") }
     }
 }
 
 struct MainView: View {
     @ObservedObject var model: AppModel
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.openURL) private var openURL
     @State private var over = false
     @State private var pasting = false
     @State private var filter: Filt = .all
@@ -53,6 +57,10 @@ struct MainView: View {
         VStack(spacing: 0) {
             header
             Divider().overlay(Color.rule)
+            if let u = model.update {
+                updateBanner(u)
+                Divider().overlay(Color.rule)
+            }
             if !model.items.isEmpty {
                 filterBar
                 Divider().overlay(Color.rule)
@@ -98,6 +106,22 @@ struct MainView: View {
             .buttonStyle(.plain).help(tr("Ustawienia", "Settings")).accessibilityLabel(Text(tr("Ustawienia", "Settings")))
         }
         .padding(.leading, 88).padding(.trailing, 16).frame(height: 56).background(Color.bar)
+    }
+
+    private func updateBanner(_ u: Update) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "arrow.down.circle.fill").foregroundColor(.act)
+            Text(tr("Dostępna aktualizacja \(u.version)", "Update \(u.version) is available")).fontWeight(.semibold)
+            Spacer(minLength: 8)
+            Button(tr("Zmiany", "Changes")) { openURL(u.page) }.buttonStyle(Secondary())
+            if model.updating {
+                ProgressView().controlSize(.small).padding(.leading, 4)
+                Text(tr("Aktualizuję…", "Updating…")).foregroundColor(.mute)
+            } else {
+                Button(tr("Zaktualizuj", "Update")) { model.runUpdate() }.buttonStyle(Primary(height: 30))
+            }
+        }
+        .padding(.horizontal, 14).frame(height: 46).background(Color.act.opacity(0.12))
     }
 
     private var filterBar: some View {

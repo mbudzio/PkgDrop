@@ -2,6 +2,13 @@
 
 A heading that ends in "(pre-release)" creates a pre-release on GitHub. Removing the marker turns it into a regular release.
 
+## 1.0.5
+
+- In-app updates: PkgDrop checks GitHub for a newer release on launch and from the
+  menu (Check for Updates), and installs it in one click, then relaunches. Because
+  PkgDrop downloads it itself, macOS doesn't re-show the "unidentified developer"
+  warning on each update.
+
 ## 1.0.4
 
 - Fixed a false "PS4 isn't responding" warning that could stay on screen while the
