@@ -5,7 +5,7 @@ public struct MenuLabel: View {
     @ObservedObject var model: AppModel
     public init(model: AppModel) { self.model = model }
     public var body: some View {
-        Image(systemName: "arrow.down.to.line").accessibilityLabel(Text("PkgDrop"))
+        Image(nsImage: Art.tray).accessibilityLabel(Text("PkgDrop"))
         if let a = model.active, a.size > 0 { Text("\(Int(a.fraction * 100))%") }
     }
 }
@@ -32,7 +32,7 @@ public struct MenuPanel: View {
                         }
                         Spacer()
                         Button { model.act { a.state == .paused ? $0.resume(a.id) : $0.pause(a.id) } } label: {
-                            Image(systemName: a.state == .paused ? "play.fill" : "pause.fill").frame(width: 34, height: 34).background(RoundedRectangle(cornerRadius: 8).fill(Color.page)).contentShape(Rectangle())
+                            Image(systemName: a.state == .paused ? "play.fill" : "pause.fill").frame(width: 34, height: 34).background(RoundedRectangle(cornerRadius: 8).fill(Color.surface)).overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.edge)).contentShape(Rectangle())
                         }
                         .buttonStyle(.plain).disabled(a.state == .connecting).accessibilityLabel(Text(a.state == .paused ? tr("Wznów", "Resume") : tr("Wstrzymaj", "Pause")))
                     }
@@ -46,7 +46,7 @@ public struct MenuPanel: View {
                 Divider().overlay(Color.rule).padding(.bottom, 6)
                 item(tr("Otwórz PkgDrop", "Open PkgDrop")) { show("main") }
                 item(tr("Dodaj pliki", "Add files")) { dismiss(); model.pickFiles() }
-                item(tr("Ustawienia", "Settings")) { show("settings") }
+                item(tr("Ustawienia", "Settings")) { model.showSettings(); show("main") }
                 Divider().overlay(Color.rule).padding(.vertical, 6)
                 item(tr("Zakończ PkgDrop", "Quit PkgDrop"), "⌘Q") { NSApp.terminate(nil) }
             }

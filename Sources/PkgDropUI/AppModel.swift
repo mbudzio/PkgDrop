@@ -3,7 +3,23 @@ import PkgDropCore
 import SwiftUI
 import UserNotifications
 
+enum Theme: String, Codable, CaseIterable {
+    case system, light, dark
+
+    var appearance: NSAppearance? {
+        switch self {
+        case .system: return nil
+        case .light: return NSAppearance(named: .aqua)
+        case .dark: return NSAppearance(named: .darkAqua)
+        }
+    }
+}
+
+enum Page: CaseIterable { case queue, phone, log, settings, about }
+enum SettingsTab: CaseIterable { case general, consoles, alerts }
+
 struct Settings: Codable, Equatable {
+    var theme = Theme.system
     var language = Language.system
     var consoles: [Console] = []
     var selected: UUID?
@@ -20,6 +36,7 @@ struct Settings: Codable, Equatable {
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
         language = (try? c.decode(Language.self, forKey: .language)) ?? .system
+        theme = (try? c.decode(Theme.self, forKey: .theme)) ?? .system
         consoles = (try? c.decode([Console].self, forKey: .consoles)) ?? []
         selected = try? c.decode(UUID.self, forKey: .selected)
         ready = (try? c.decode(Bool.self, forKey: .ready)) ?? false
@@ -42,6 +59,15 @@ public final class AppModel: ObservableObject {
     @Published var items: [QueueItem] = []
     @Published var held = false
     @Published var online = false
+    /// False until the console has been checked once.
+    @Published var checked = false
+    /// Free space on the console, when its installer reports it.
+    @Published var free: Int64?
+    @Published var page = Page.queue
+    @Published var tab = SettingsTab.general
+    /// 0 when the local server is off.
+    @Published var serverPort: UInt16 = 0
+    @Published var notifications: UNAuthorizationStatus?
     @Published var selection: String?
     /// The row being dragged in the queue.
     var dragging: String?
@@ -62,6 +88,8 @@ public final class AppModel: ObservableObject {
     private var timer: Timer?
     private var probing = false
     private var lastProbe = Date.distantPast
+    private var freeChecked = Date.distantPast
+    private var heldByServer = false
     private var file: URL { folder.appendingPathComponent("settings.json") }
 
     init(folder: URL, live: Bool) {
@@ -77,7 +105,7 @@ public final class AppModel: ObservableObject {
         if settings.pin.isEmpty { settings.pin = Remote.newPIN() }
         remote.onTokens = { t in DispatchQueue.main.async { [weak self] in self?.settings.tokens = t } }
         queue.onFinish = { i in DispatchQueue.main.async { [weak self] in self?.notify(i) } }
-        do { try remote.start() } catch { serverError = (error as? Problem)?.text }
+        startServer()
         apply()
         queue.start()
         let t = Timer(timeInterval: 0.5, repeats: true) { _ in MainActor.assumeIsolated { [weak self] in self?.refresh() } }
@@ -103,8 +131,9 @@ public final class AppModel: ObservableObject {
 
     private func changed(from old: Settings) {
         if settings.language != old.language { settings.language.activate() }
+        if settings.theme != old.theme { applyTheme() }
         apply()
-        if console?.ip != old.consoles.first(where: { $0.id == old.selected })?.ip { online = false; lastProbe = .distantPast }
+        if console?.ip != old.consoles.first(where: { $0.id == old.selected })?.ip { online = false; checked = false; free = nil; freeChecked = .distantPast; lastProbe = .distantPast }
         guard live else { return }
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -126,15 +155,21 @@ public final class AppModel: ObservableObject {
         }
         if active?.state == .sending, active?.note == nil {
             setOnline(true)
+            if !checked { checked = true }
         } else if !probing, Date().timeIntervalSince(lastProbe) > 10, let ip = console?.ip {
             probing = true
+            let wantsFree = Date().timeIntervalSince(freeChecked) > 60
             DispatchQueue.global().async {
                 let ok = Net.isOpen(ip, PS4Client.defaultPort, timeout: 1.5)
+                let space = ok && wantsFree ? PS4Client(ip: ip).freeSpace() : nil
                 DispatchQueue.main.async { [weak self] in
                     guard let self else { return }
                     self.probing = false
                     self.lastProbe = Date()
-                    if self.console?.ip == ip { self.setOnline(ok) }
+                    guard self.console?.ip == ip else { return }
+                    self.setOnline(ok)
+                    if !self.checked { self.checked = true }
+                    if ok, wantsFree { self.free = space; self.freeChecked = Date() }
                 }
             }
         }
@@ -174,7 +209,54 @@ public final class AppModel: ObservableObject {
         do { try queue.add(link: link); refresh(); return nil } catch { return (error as? Problem)?.text }
     }
 
-    func act(_ f: (SendQueue) -> Void) { f(queue); refresh() }
+    func act(_ f: (SendQueue) -> Void) {
+        f(queue)
+        // Without the local server the PS4 has nothing to download from.
+        if live, serverPort == 0, !queue.isHeld { queue.holdAll(true) }
+        refresh()
+    }
+
+    // MARK: Local server
+
+    private func startServer() {
+        do { try remote.start(); serverPort = remote.port; serverError = nil } catch { serverError = (error as? Problem)?.text }
+    }
+
+    /// Turning the server off pauses the queue, turning it on resumes it.
+    func setServer(_ on: Bool) {
+        guard on != (serverPort > 0), active == nil else { return }
+        if on {
+            startServer()
+            if serverPort > 0, heldByServer { heldByServer = false; queue.holdAll(false) }
+        } else {
+            if !queue.isHeld { heldByServer = true; queue.holdAll(true) }
+            remote.stop()
+            serverPort = 0
+        }
+        refresh()
+    }
+
+    // MARK: Window
+
+    public func applyTheme() { NSApp.appearance = settings.theme.appearance }
+
+    public func showSettings() { page = .settings }
+
+    func manageConsoles() { tab = .consoles; page = .settings }
+
+    func reconnect() {
+        checked = false
+        lastProbe = .distantPast
+        refresh()
+    }
+
+    /// Points the current console at an address found in the network.
+    func use(found ip: String) {
+        var c = console ?? Console(name: "PS4", ip: ip)
+        c.ip = ip
+        save(c, select: true)
+        found = nil
+    }
 
     // MARK: Aktualizacje
 
@@ -286,7 +368,7 @@ public final class AppModel: ObservableObject {
     func newPIN() { settings.pin = Remote.newPIN(); settings.tokens = [] }
 
     var phoneURL: String? {
-        guard remote.port > 0 else { return nil }
+        guard serverPort > 0 || (!live && remote.port > 0) else { return nil }
         let ip = console.flatMap { Net.localIP(toward: $0.ip) }.flatMap { Net.isPrivate($0) ? $0 : nil } ?? Net.localAddresses().first
         return ip.map { "http://\($0):\(remote.port)" }
     }
@@ -297,7 +379,22 @@ public final class AppModel: ObservableObject {
 
     func askForNotifications() {
         guard canNotify else { return }
-        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in
+            DispatchQueue.main.async { [weak self] in self?.checkNotifications() }
+        }
+    }
+
+    func checkNotifications() {
+        guard canNotify else { return }
+        UNUserNotificationCenter.current().getNotificationSettings { s in
+            let status = s.authorizationStatus
+            DispatchQueue.main.async { [weak self] in self?.notifications = status }
+        }
+    }
+
+    func openNotificationSettings() {
+        let id = Bundle.main.bundleIdentifier ?? ""
+        if let u = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=\(id)") { NSWorkspace.shared.open(u) }
     }
 
     private func notify(_ i: QueueItem) {

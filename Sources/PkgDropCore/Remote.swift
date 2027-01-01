@@ -177,6 +177,13 @@ public enum Texts {
         return (f.string(from: NSNumber(value: v)) ?? "0") + " " + u
     }
 
+    /// "1 plik", "3 pliki", "5 plików".
+    public static func files(_ n: Int) -> String {
+        guard Language.isPolish else { return n == 1 ? "1 file" : "\(n) files" }
+        if n == 1 { return "1 plik" }
+        return "\(n) " + ((2...4).contains(n % 10) && !(12...14).contains(n % 100) ? "pliki" : "plików")
+    }
+
     public static func speed(_ s: Double) -> String { size(Int64(s)) + "/s" }
 
     /// The time, with the date when it wasn't today.

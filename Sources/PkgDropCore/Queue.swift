@@ -35,6 +35,8 @@ public struct QueueItem: Identifiable, Equatable {
     /// Paused, and the queue can go on without it.
     public var canSkip = false
     public var finishedAt: Date?
+    /// Sent to the Mac from a phone.
+    public var fromPhone = false
     public init() {}
 
     public var title: String { info.title.isEmpty ? file : info.title }
@@ -174,6 +176,7 @@ public final class SendQueue: @unchecked Sendable {
             it.source = e.source.flatMap { URL(string: $0) }
             it.view.isLink = it.source != nil
             it.own = e.own; it.force = e.force
+            it.view.fromPhone = e.own && e.source == nil
             if it.own, let p = it.path, !FileManager.default.fileExists(atPath: p.path) { it.path = nil }
             if e.done { it.view.state = .done; it.view.bytes = e.size; it.view.finishedAt = e.finishedAt }
             if let p = e.error { it.view.state = .failed; it.view.error = p }
@@ -351,6 +354,7 @@ public final class SendQueue: @unchecked Sendable {
         it.view.size = SendQueue.size(f)
         it.path = f
         it.own = own
+        it.view.fromPhone = own
         return it
     }
 

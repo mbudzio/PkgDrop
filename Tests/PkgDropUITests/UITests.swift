@@ -20,6 +20,8 @@ final class UITests: XCTestCase {
         model.settings.ready = true
         model.settings.pin = "482913"
         model.online = true
+        model.checked = true
+        model.serverPort = 8090
     }
 
     func shot<V: View>(_ v: V, _ name: String, _ w: CGFloat, _ h: CGFloat, dark: Bool = false) throws {
@@ -59,15 +61,22 @@ final class UITests: XCTestCase {
     }
 
     func testWindows() throws {
-        try shot(RootView(model: model), "2-pusto", 960, 640)
-        model.items = demo()
-        model.selection = model.items[0].id
-        try shot(RootView(model: model), "1-kolejka", 960, 640)
-        try shot(RootView(model: model), "1-kolejka-ciemny", 960, 640, dark: true)
+        for dark in [false, true] {
+            let s = dark ? "-ciemny" : ""
+            model.items = []
+            try shot(RootView(model: model), "2-pusto" + s, 960, 620, dark: dark)
+            model.items = demo()
+            try shot(RootView(model: model), "1-kolejka" + s, 1080, 720, dark: dark)
+            model.online = false
+            try shot(RootView(model: model), "1-rozlaczona" + s, 960, 620, dark: dark)
+            model.online = true
+        }
         model.settings.language = .en
-        try shot(RootView(model: model), "readme-main", 960, 640)
+        try shot(RootView(model: model), "readme-main", 1080, 720, dark: true)
+        try shot(RootView(model: model), "readme-light", 1080, 720)
         model.settings.language = .pl
         try shot(MenuPanel(model: model), "5-pasek", 340, 400)
+        try shot(MenuPanel(model: model), "5-pasek-ciemny", 340, 400, dark: true)
         let all = model.items
         var game = item("Górski Szlak", .game, "1.00", 24_000_000_000, .failed, id: "GRA000001")
         game.error = Problem("Na PS4 brakuje miejsca.", "The PS4 is out of storage space.")
@@ -75,23 +84,34 @@ final class UITests: XCTestCase {
         var parked = item("Itemzflow", .app, "4.6", 96_000_000, .parked); parked.bytes = 40_000_000
         model.items = [all[0], game, parked, all[1], patch, all[4]]
         model.items[0].state = .paused; model.items[0].speed = 0; model.items[0].canSkip = true
-        try shot(RootView(model: model), "1-kolejka-pauza", 960, 700)
+        try shot(RootView(model: model), "1-kolejka-pauza", 960, 760, dark: true)
         model.items = [all[4]]
-        try shot(RootView(model: model), "1-kolejka-wyslane", 960, 560)
+        try shot(RootView(model: model), "1-kolejka-wyslane", 960, 620)
         model.items = all
         model.items[0].state = .paused; model.items[0].speed = 0
         model.items[0].note = Problem("Instalator na PS4 nie odpowiada. Pobieranie może trwać dalej w tle.", "The installer on the PS4 isn't responding. The download may continue in the background.")
-        model.selection = model.items[3].id
         model.settings.language = .en
-        try shot(RootView(model: model), "1-kolejka-en", 820, 560)
+        try shot(RootView(model: model), "1-kolejka-en", 960, 620)
         model.settings.language = .pl
         model.settings.phone = true
         try model.remote.start(ports: [0])
-        for (p, n) in [(SettingsView.Page.general, "ogolne"), (.consoles, "konsole"), (.phone, "telefon"), (.alerts, "powiadomienia"), (.log, "dziennik"), (.about, "oprogramie")] {
-            try shot(SettingsView(model: model, page: p), "4-" + n, 820, 580)
+        model.items[1].fromPhone = true
+        model.settings.tokens = ["x"]
+        for dark in [false, true] {
+            let s = dark ? "-ciemny" : ""
+            for (p, n) in [(Page.phone, "telefon"), (.log, "dziennik"), (.about, "oprogramie")] {
+                model.page = p
+                try shot(RootView(model: model), "4-" + n + s, 960, 620, dark: dark)
+            }
+            model.page = .settings
+            for (p, n) in [(SettingsTab.general, "ogolne"), (.consoles, "konsole"), (.alerts, "powiadomienia")] {
+                model.tab = p
+                try shot(RootView(model: model), "4-" + n + s, 960, 620, dark: dark)
+            }
         }
+        model.page = .queue
         model.settings.ready = false
-        try shot(RootView(model: model), "3-start-1", 960, 640)
+        try shot(RootView(model: model), "3-start-1", 960, 640, dark: true)
         model.found = ["192.168.0.20", "192.168.0.24"]
         try shot(StartView(model: model, step: 1).frame(width: 960, height: 640).background(Color.page), "3-start-2", 960, 640)
         model.found = []
@@ -106,6 +126,24 @@ final class UITests: XCTestCase {
         let s = try JSONDecoder().decode(Settings.self, from: Data(#"{"consoles":[],"phone":true}"#.utf8))
         XCTAssertTrue(s.phone)
         XCTAssertTrue(s.notifyDone)
+    }
+
+    func testFileCounts() {
+        Language.pl.activate()
+        XCTAssertEqual([1, 2, 5, 12, 22, 25].map(Texts.files), ["1 plik", "2 pliki", "5 plików", "12 plików", "22 pliki", "25 plików"])
+        Language.system.activate()
+    }
+
+    func testServerSwitch() throws {
+        let remote = Remote(queue: model.queue)
+        try remote.start(ports: [0])
+        let first = remote.port
+        XCTAssertTrue(Net.isOpen("127.0.0.1", first, timeout: 1))
+        remote.stop()
+        XCTAssertFalse(Net.isOpen("127.0.0.1", first, timeout: 1))
+        try remote.start(ports: [first])
+        XCTAssertTrue(Net.isOpen("127.0.0.1", first, timeout: 1))
+        remote.stop()
     }
 
     func testConsoleCheck() {

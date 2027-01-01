@@ -5,8 +5,7 @@ import SwiftUI
 
 final class Delegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ n: Notification) {
-        // One dark look everywhere, including native controls like text fields and menus.
-        NSApp.appearance = NSAppearance(named: .darkAqua)
+        MainActor.assumeIsolated { AppModel.shared.applyTheme() }
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ a: NSApplication) -> Bool { false }
     func application(_ a: NSApplication, open urls: [URL]) { MainActor.assumeIsolated { AppModel.shared.open(urls) } }
@@ -25,21 +24,19 @@ struct PkgDropApp: App {
     var body: some Scene {
         Window("PkgDrop", id: "main") { RootView(model: model) }
             .windowStyle(.hiddenTitleBar)
-            .defaultSize(width: 960, height: 640)
+            .defaultSize(width: 1080, height: 720)
+            .windowResizability(.contentMinSize)
             .commands {
                 CommandGroup(after: .appInfo) {
                     Button(tr("Sprawdź aktualizacje…", "Check for Updates…")) { model.checkUpdate(manual: true) }
                 }
                 CommandGroup(replacing: .appSettings) {
-                    Button(tr("Ustawienia…", "Settings…")) { openWindow(id: "settings") }.keyboardShortcut(",")
+                    Button(tr("Ustawienia…", "Settings…")) { model.showSettings(); openWindow(id: "main") }.keyboardShortcut(",")
                 }
                 CommandGroup(replacing: .newItem) {
                     Button(tr("Dodaj pliki…", "Add Files…")) { model.pickFiles() }.keyboardShortcut("o")
                 }
             }
-        Window(tr("Ustawienia", "Settings"), id: "settings") { SettingsView(model: model) }
-            .windowStyle(.hiddenTitleBar)
-            .windowResizability(.contentSize)
         MenuBarExtra { MenuPanel(model: model) } label: { MenuLabel(model: model) }
             .menuBarExtraStyle(.window)
     }

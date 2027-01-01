@@ -2,6 +2,19 @@
 
 A heading that ends in "(pre-release)" creates a pre-release on GitHub. Removing the marker turns it into a regular release.
 
+## 2.0
+
+- A new window with a sidebar: file queue, sending from the phone, event log, settings
+  and about, all in one place.
+- Light and dark mode, following the system or chosen in Settings.
+- New app icon and menu bar icon.
+- A warning above the queue when the console isn't responding, with a network scan that
+  can switch to the console's new address in one click.
+- The drop zone, including a field for links, is always visible.
+- A switch for the local server. Turning it off pauses the queue.
+- Free space on the PS4 is shown when the installer reports it correctly.
+- Files sent from the phone have their own list.
+
 ## 1.1
 
 - A clearer queue in four sections: Now, Needs attention, Up next and Sent. Waiting

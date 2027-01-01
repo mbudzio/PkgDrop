@@ -9,12 +9,12 @@ rm -rf dist; mkdir -p $A/MacOS $A/Resources
 cp "$BIN/PkgDrop" $A/MacOS/
 sed -e "s/>VERSION</>$(cat VERSION)</" -e "s/>BUILD</>${GITHUB_RUN_NUMBER:-1}</" App/Info.plist > $A/Info.plist
 cp -R App/pl.lproj App/en.lproj $A/Resources/
-I=dist/AppIcon.iconset; mkdir -p $I
-for s in 16 32 128 256 512; do
-  sips -z $s $s App/icon.png --out $I/icon_${s}x${s}.png >/dev/null
-  sips -z $((s*2)) $((s*2)) App/icon.png --out $I/icon_${s}x${s}@2x.png >/dev/null
-done
-iconutil -c icns $I -o $A/Resources/AppIcon.icns; rm -rf $I
+# Colors and the menu bar icon come from the asset catalog, the app icon from both the catalog and a plain .icns.
+xcrun actool App/Assets.xcassets --compile $A/Resources --platform macosx --minimum-deployment-target 13.0 \
+  --app-icon AppIcon --output-partial-info-plist dist/icon.plist --output-format human-readable-text
+test -f $A/Resources/Assets.car
+mkdir dist/AppIcon.iconset; cp App/Assets.xcassets/AppIcon.appiconset/*.png dist/AppIcon.iconset/
+iconutil -c icns dist/AppIcon.iconset -o $A/Resources/AppIcon.icns; rm -rf dist/AppIcon.iconset dist/icon.plist
 plutil -lint $A/Info.plist
 codesign --force --sign - --identifier io.github.mbudzio.pkgdrop dist/PkgDrop.app
 codesign --verify --strict --verbose=2 dist/PkgDrop.app

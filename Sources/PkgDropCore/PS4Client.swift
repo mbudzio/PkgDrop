@@ -41,7 +41,7 @@ public struct PS4Client {
     }
 
     /// Free bytes on the console's internal drive. nil when the installer doesn't say, or says something impossible.
-    func freeSpace() -> Int64? {
+    public func freeSpace() -> Int64? {
         guard let s = Socket.connect(ip, port, timeout: 3) else { return nil }
         defer { s.close() }
         s.setTimeout(5)

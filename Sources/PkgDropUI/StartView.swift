@@ -25,7 +25,7 @@ struct StartView: View {
                 Spacer()
                 Picker(tr("Język", "Language"), selection: $model.settings.language) { LanguageOptions() }.labelsHidden().frame(width: 180)
             }
-            .font(.system(size: 15)).foregroundColor(.ink).padding(24).frame(width: 280, alignment: .leading).frame(maxHeight: .infinity).background(Color.bar)
+            .font(.system(size: 15)).foregroundColor(.ink).padding(24).frame(width: 280, alignment: .leading).frame(maxHeight: .infinity).background(Color.elevated)
             Divider().overlay(Color.rule)
             VStack(alignment: .leading, spacing: 0) {
                 switch step {
@@ -67,7 +67,7 @@ struct StartView: View {
 
     private func point(_ icon: String, _ t: String, _ s: String) -> some View {
         HStack(alignment: .top, spacing: 16) {
-            Image(systemName: icon).font(.system(size: 20)).foregroundColor(.link).frame(width: 28).accessibilityHidden(true)
+            Image(systemName: icon).font(.system(size: 20)).foregroundColor(.act).frame(width: 28).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) { Text(t).fontWeight(.semibold); Text(s).foregroundColor(.mute) }
         }
     }
@@ -120,13 +120,13 @@ struct StartView: View {
         let on = chosen == ip && address.isEmpty
         return HStack(spacing: 14) {
             Button { chosen = ip; address = "" } label: {
-                Image(systemName: on ? "largecircle.fill.circle" : "circle").font(.system(size: 18)).foregroundColor(on ? .link : .field)
+                Image(systemName: on ? "largecircle.fill.circle" : "circle").font(.system(size: 18)).foregroundColor(on ? .act : .mute)
             }
             .buttonStyle(.plain).accessibilityLabel(Text(ip)).accessibilityAddTraits(on ? .isSelected : [])
             TextField(tr("Nazwa", "Name"), text: Binding(get: { names[ip] ?? "PS4" }, set: { names[ip] = $0 })).textFieldStyle(Field()).frame(width: 200)
-            Text(ip).foregroundColor(.mute)
+            Text(ip).monospacedDigit().foregroundColor(.mute)
             Spacer()
-            Text(tr("Odpowiada", "Responding")).fontWeight(.medium).foregroundColor(.good)
+            Text(tr("Odpowiada", "Responding")).fontWeight(.medium).foregroundColor(.goodText)
         }
         .padding(12).background(RoundedRectangle(cornerRadius: 10).fill(on ? Color.soft : .clear))
         .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(on ? Color.act : Color.edge, lineWidth: on ? 2 : 1))
@@ -146,10 +146,10 @@ struct StartView: View {
         Group {
             title(tr("Wyślij pierwszy plik", "Send the first file"), tr("Upuść plik .pkg z homebrew lub kopią własnej gry.", "Drop a .pkg file with homebrew or a copy of your own game."))
             VStack(spacing: 20) {
-                SlotMark(over: over)
+                DropMark(over: over, size: 72)
                 Button(tr("Wybierz pliki", "Choose files")) { model.pickFiles(); finish(ifAny: true) }.buttonStyle(Secondary(height: 44))
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity).background(RoundedRectangle(cornerRadius: 16).fill(Color.bar))
+            .frame(maxWidth: .infinity, maxHeight: .infinity).background(RoundedRectangle(cornerRadius: 16).fill(Color.surface))
             .dropDestination(for: URL.self) { u, _ in model.add(u.filter(\.isFileURL)); finish(ifAny: false); return true } isTargeted: { over = $0 }
             HStack {
                 Button(tr("Wstecz", "Back")) { step = 1 }.buttonStyle(Secondary(height: 44))
