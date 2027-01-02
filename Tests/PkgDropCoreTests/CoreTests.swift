@@ -575,6 +575,40 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(left, [], "Kopia powinna zniknąć po wysłaniu")
     }
 
+    /// A stand-in for GitHub: the page address redirects to a signed one.
+    private func gitHub(_ d: Data, serves: @escaping (String?) -> Bool) throws -> HTTPServer {
+        let u = try file("asset.pkg", d)
+        let web = HTTPServer { q, c in
+            if q.path.hasPrefix("/asset") { if serves(q.headers["range"]) { FileSender.send(u, q, c) { _, _ in true } } else { c.send(404) } }
+            else { c.keepAlive = false; c.send(303, headers: ["Location": "/asset.pkg?sig=1"]) }
+        }
+        try web.start(ports: [0])
+        Links.gitHubHosts = ["127.0.0.1"]
+        return web
+    }
+
+    func testGitHubGoesStraightToPS4() throws {
+        let d = TestPkg.make(size: 700_000)
+        let web = try gitHub(d) { _ in true }
+        defer { web.stop(); Links.gitHubHosts = ["github.com", "www.github.com"] }
+        try queue.add(link: "http://127.0.0.1:\(web.port)/a/b/releases/download/v1/x.pkg")
+        let i = wait(.done, 0, 20)
+        XCTAssertTrue(i.direct, "PS4 powinna pobrać plik sama")
+        XCTAssertEqual(i.file, "x.pkg")
+        XCTAssertEqual(ps4.with { ps4.tasks.values.first?.data }, d)
+    }
+
+    func testGitHubFallsBackToMac() throws {
+        // the console gets the start of the file, then the address stops working
+        let d = TestPkg.make(size: 700_000)
+        let web = try gitHub(d) { [nil, "bytes=0-4095", "bytes=0-8191"].contains($0) }
+        defer { web.stop(); Links.gitHubHosts = ["github.com", "www.github.com"] }
+        try queue.add(link: "http://127.0.0.1:\(web.port)/a/b/releases/download/v1/x.pkg")
+        let i = wait(.done, 0, 20)
+        XCTAssertFalse(i.direct, "Plik powinien pójść przez Maca")
+        XCTAssertTrue(ps4.with { ps4.tasks.values.contains { $0.data == d } })
+    }
+
     func testLinkToPageAndZip() throws {
         let web = HTTPServer { q, c in c.keepAlive = false; c.send(200, q.path == "/a" ? Data("<html>".utf8) : Data("PK\u{3}\u{4}xxxx".utf8)) }
         try web.start(ports: [0])

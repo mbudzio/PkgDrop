@@ -4,6 +4,8 @@ A heading that ends in "(pre-release)" creates a pre-release on GitHub. Removing
 
 ## 2.3.2
 
+- The PS4 downloads packages from GitHub releases by itself, without the Mac in between. If it
+  can't, the Mac passes the file on as before.
 - Each transfer says whether it goes through the Mac, so you know if you can close the lid.
 - A transfer is no longer reported as stalled right after the Mac wakes up.
 

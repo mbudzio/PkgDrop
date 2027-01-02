@@ -135,6 +135,10 @@ public final class SendQueue: @unchecked Sendable {
         /// The remaining files of a split package, in order.
         var parts: [URL] = []
         var source: URL?
+        /// For a GitHub link: the address the console downloads from.
+        var direct: URL?
+        /// The console couldn't use that address, so the Mac passes the file on.
+        var viaMac = false
         var own = false
         var force = false
         var wantPause = false
@@ -505,7 +509,7 @@ public final class SendQueue: @unchecked Sendable {
         let u = try link.map(Links.parse)
         change(id) {
             guard [.failed, .done, .held].contains($0.view.state) else { return }
-            if let u, $0.view.isLink { $0.source = u; $0.view.file = Links.name(u); $0.view.info = PkgInfo(); $0.view.size = 0 }
+            if let u, $0.view.isLink { $0.source = u; $0.viaMac = false; $0.view.file = Links.name(u); $0.view.info = PkgInfo(); $0.view.size = 0 }
             $0.cancelled = false
             SendQueue.reset($0)
             self.first($0)
@@ -576,6 +580,8 @@ public final class SendQueue: @unchecked Sendable {
 
     private struct Cancelled: Error {}
     private struct Parked: Error {}
+    /// The console stopped downloading from GitHub.
+    private struct DirectFailed: Error {}
 
     private func work() {
         while true {
@@ -633,6 +639,10 @@ public final class SendQueue: @unchecked Sendable {
             sync { it.view.installing = false; it.view.installed = installed; it.view.state = .done; it.view.bytes = it.view.size; it.view.speed = 0; it.view.note = nil; it.view.finishedAt = Date(); it.task = nil; save() }
             log((installed ? "Installed on the PS4: " : "Downloaded by the PS4, installation not confirmed: ") + it.view.file)
             finished(it)
+        } catch is DirectFailed {
+            // for example the signed address expired: start over, this time through the Mac
+            sync { it.viaMac = true; it.direct = nil; SendQueue.reset(it); save() }
+            log("The PS4 stopped downloading from GitHub, so the Mac will pass the file on: \(it.view.file)")
         } catch is Parked {
             sync { it.view.state = .parked; it.view.speed = 0; it.view.note = nil; it.skip = false; save() }
             log("Skipped for now: \(it.view.file)")
@@ -752,7 +762,15 @@ public final class SendQueue: @unchecked Sendable {
     /// Link: odczytuje dane pakietu albo od razu pobiera plik na Maca.
     private func prepare(_ it: Item) throws {
         guard let u = sync({ it.source }) else { throw Problem("Plik już nie istnieje. Dodaj go ponownie.", "The file no longer exists. Add it again.") }
-        if Links.isGitHub(u) { return try fetch(it) }
+        sync { it.direct = nil }
+        var u = u
+        if Links.isGitHub(u) {
+            if sync({ it.viaMac }) { return try fetch(it) }
+            let file = try Links.resolve(u)
+            guard let d = Links.direct(file) else { return try fetch(it) }
+            sync { it.direct = d; it.view.file = Links.name(file) }
+            u = d
+        }
         guard let head = Web.piece(u, 0, 0x1000) else { return }
         try SendQueue.checkStart(head)
         if let info = try? PkgReader.read({ off, n in off == 0 && n <= head.count ? Data(head.prefix(n)) : Web.piece(u, off, n) }) {
@@ -882,7 +900,7 @@ public final class SendQueue: @unchecked Sendable {
             urls = (0...parts.count).map { "http://\(me):\(serverPort)/pkg/\(token)\($0 == 0 ? "" : "_\($0)").pkg" }
         } else {
             // the installer on the console requires http
-            urls = [source!.absoluteString.replacingOccurrences(of: "^https://", with: "http://", options: [.regularExpression, .caseInsensitive])]
+            urls = [(sync { it.direct } ?? source!).absoluteString.replacingOccurrences(of: "^https://", with: "http://", options: [.regularExpression, .caseInsensitive])]
         }
         sync { it.view.state = .connecting; it.view.note = nil }
         var r = try ps4.install(urls)
@@ -896,7 +914,8 @@ public final class SendQueue: @unchecked Sendable {
             if cleared { r = try ps4.install(urls) }
         }
         guard r.ok else {
-            if path == nil, r.code == nil {
+            let known = [PS4Client.installed, PS4Client.duplicate, PS4Client.noSpace, PS4Client.leftover]
+            if path == nil, r.code == nil || (sync({ it.direct }) != nil && !known.contains(r.code!)) {
                 // the console can't download from this address, so the Mac does it
                 try checkCancel(it)
                 try fetch(it)
@@ -962,6 +981,7 @@ public final class SendQueue: @unchecked Sendable {
                 unknown = 0
                 if p.error != 0, !paused {
                     ps4.drop(task)
+                    if link, p.error != PS4Client.noSpace, sync({ it.direct }) != nil { throw DirectFailed() }
                     throw PS4Client.stopped(p.error, link: link)
                 }
                 if p.total > 0 {

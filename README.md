@@ -48,8 +48,8 @@ The phone page works over plain HTTP, so only turn it on at home, on a network y
 - **Slow copying.** The limit is usually the Mac's Wi-Fi. Move closer to the router, use 5 GHz, or connect the Mac with a USB-C to Ethernet adapter.
 - **Pause or progress stops working.** The installer loses its connection when it's not on screen. Keep it on the foreground on the PS4.
 - **Can I close the Mac's lid?** It depends on where the file comes from; the transfer in the queue says which case it is.
-  - *The PS4 downloads it from the internet itself* (a direct `.pkg` link the console accepts): yes. The download doesn't pass through the Mac. The next item in the queue starts once the Mac is awake.
-  - *The file goes through the Mac* (a local file, a file from your phone, a GitHub link, or a link the console can't download): no. Closing the lid puts the Mac to sleep and stops the transfer. PkgDrop keeps the Mac from sleeping on its own while it sends, but it can't override a closed lid.
+  - *The PS4 downloads it from the internet itself* (a direct `.pkg` link or a GitHub release, if the console accepts it): yes, once the progress bar is moving. The download doesn't pass through the Mac. The next item in the queue starts once the Mac is awake.
+  - *The file goes through the Mac* (a local file, a file from your phone, or a link the console can't download itself): no. Closing the lid puts the Mac to sleep and stops the transfer. PkgDrop keeps the Mac from sleeping on its own while it sends, but it can't override a closed lid.
 - **A GitHub link that isn't a direct `.pkg`.** Pasting a repository or releases page works: PkgDrop looks in the releases and finds the package. If a release has several `.pkg` files it asks which one; if it has none it says so. Any other page gives a clear message.
 - **Something else.** Open **Event log** in the sidebar, copy it, and attach it to a GitHub issue.
 

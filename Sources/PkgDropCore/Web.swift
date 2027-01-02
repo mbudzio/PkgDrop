@@ -80,7 +80,29 @@ public enum Links {
         return u
     }
 
-    static func isGitHub(_ u: URL) -> Bool { ["github.com", "www.github.com"].contains(u.host?.lowercased() ?? "") }
+    static var gitHubHosts = ["github.com", "www.github.com"]
+    static func isGitHub(_ u: URL) -> Bool { gitHubHosts.contains(u.host?.lowercased() ?? "") }
+
+    /// The address a file on GitHub is really served from, over plain http, because the installer
+    /// on the console can't use https. It is signed and stops working after about an hour.
+    /// nil when the file isn't available that way; then the Mac has to pass it on.
+    static func direct(_ file: URL) -> URL? {
+        var last: URL?
+        _ = Web.get(file, headers: ["Range": "bytes=0-4095"], head: { r in
+            if r.statusCode == 206 { last = r.url }
+            return false
+        }) { _ in false }
+        guard let last, !isGitHub(last) || last != file, var c = URLComponents(url: last, resolvingAgainstBaseURL: false) else { return nil }
+        c.scheme = "http"
+        guard let u = c.url else { return nil }
+        // a redirect back to https is no use to the console
+        var plain = false
+        _ = Web.get(u, headers: ["Range": "bytes=0-4095"], head: { r in
+            plain = r.statusCode == 206 && r.url?.scheme == "http"
+            return false
+        }) { _ in false }
+        return plain ? u : nil
+    }
 
     static func name(_ u: URL) -> String {
         let n = u.lastPathComponent
