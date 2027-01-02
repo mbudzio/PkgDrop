@@ -102,7 +102,13 @@ struct QueueView: View {
         let left = model.items.filter { $0.state.isActive || ($0.state == .waiting && !$0.blocked) }
         let bytes = left.reduce(Int64(0)) { $0 + max(0, $1.size - $1.bytes) }
         let attention = model.items.filter { $0.group == .attention || $0.blocked }.count
-        var p = [tr("Wolne miejsce na PS4: ", "Free space on the PS4: ") + (model.free.map(Texts.size) ?? tr("nieznane", "unknown"))]
+        var p = [String]()
+        if let n = model.free {
+            p.append(tr("Wolne miejsce na PS4: ", "Free space on the PS4: ") + Texts.size(n))
+        } else if let s = model.storage, let v = s.main {
+            p.append(tr("Wolne na PS4: \(Texts.size(v.free)) z \(Texts.size(v.total))", "Free on the PS4: \(Texts.size(v.free)) of \(Texts.size(v.total))")
+                + (s.extended.map { tr(", dysk zewnętrzny: ", ", extended storage: ") + Texts.size($0.free) } ?? "") + " (\(Texts.moment(s.date)))")
+        }
         if left.isEmpty {
             p.append(model.items.isEmpty ? tr("Kolejka jest pusta", "The queue is empty") : attention == 0 ? tr("Wszystko wysłane", "Everything is sent") : tr("Nic nie czeka na wysłanie", "Nothing is waiting to be sent"))
         } else {
@@ -110,8 +116,19 @@ struct QueueView: View {
             if let s = model.active?.speed, s > 1, bytes > 0 { p.append(Texts.left(Double(bytes) / s)) }
         }
         if attention > 0 { p.append(tr("Wymaga uwagi: \(attention)", "Needs attention: \(attention)")) }
-        return Text(p.joined(separator: "  •  ")).font(.system(size: 12)).monospacedDigit().foregroundColor(.mute).lineLimit(1)
-            .padding(.horizontal, 18).frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
+        return HStack(spacing: 12) {
+            Text(p.joined(separator: "  •  ")).monospacedDigit().foregroundColor(.mute).lineLimit(1).truncationMode(.tail)
+            Spacer(minLength: 8)
+            if model.readingSpace {
+                ProgressView().controlSize(.small)
+                Text(tr("Sprawdzam miejsce…", "Checking space…")).foregroundColor(.mute).fixedSize()
+            } else if model.console != nil, model.free == nil {
+                Button(tr("Sprawdź miejsce na PS4", "Check PS4 space")) { model.checkSpace() }.buttonStyle(Plain()).fixedSize().disabled(!model.canReadSpace)
+                    .help(model.active == nil ? tr("Odczytuje wolne miejsce przez BinLoader w GoldHEN.", "Reads the free space through GoldHEN's BinLoader.")
+                                              : tr("Dostępne po zakończeniu wysyłania.", "Available once the transfer has finished."))
+            }
+        }
+        .font(.system(size: 12)).padding(.horizontal, 18).frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
     }
 }
 

@@ -219,6 +219,19 @@ final class CoreTests: XCTestCase {
         wait(.done)
     }
 
+    func testMeasuredSpace() throws {
+        queue.measured(400_000, ip: "127.0.0.1")
+        queue.add(files: [try file("a.pkg", TestPkg.make(title: "A", id: "AAAA00001"))])
+        wait(.done)
+        // the first package took 300 KB of the 400 KB
+        queue.add(files: [try file("b.pkg", TestPkg.make(title: "B", id: "BBBB00001"))])
+        XCTAssertTrue(wait(.held, 1).error?.pl.contains("brakuje 200 KB") ?? false)
+        // another console's value isn't used
+        queue.measured(1, ip: "10.0.0.1")
+        try queue.retry(queue.snapshot()[1].id)
+        wait(.done, 1)
+    }
+
     func testRetryIsNext() throws {
         ps4.installReply = "{ \"status\": \"fail\", \"error_code\": 0x80990085 }"
         queue.add(files: [try file("a.pkg", TestPkg.make(title: "A", id: "AAAA00001"))])

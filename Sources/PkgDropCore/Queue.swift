@@ -168,6 +168,8 @@ public final class SendQueue: @unchecked Sendable {
     private var console: Console?
     private var hold = false
     private var stopped = false
+    /// Free space read from the console by hand, less what was sent since then.
+    private var measured: (ip: String, free: Int64, until: Date)?
 
     private struct Saved: Codable {
         /// A download that the PS4 still has, so that it can go on after PkgDrop opens again.
@@ -366,6 +368,11 @@ public final class SendQueue: @unchecked Sendable {
     // MARK: Polecenia
 
     public func use(_ c: Console?) { sync { console = c; lock.broadcast() } }
+
+    /// Lets the queue warn about a lack of space for the next half an hour. nil when it isn't known where games are installed.
+    public func measured(_ free: Int64?, ip: String) {
+        sync { measured = free.map { (ip, $0, Date().addingTimeInterval(1800)) } }
+    }
 
     public func holdAll(_ on: Bool) {
         sync {
@@ -709,6 +716,7 @@ public final class SendQueue: @unchecked Sendable {
 
     private func finished(_ it: Item) {
         let v = sync { it.view }
+        if v.state == .done { sync { measured?.free -= v.size } }
         if sync({ !it.cancelled }) { onFinish?(v) }
         guard it.own, v.state == .done else { return }
         DispatchQueue.global().asyncAfter(deadline: .now() + keepOwn) { [weak self] in
@@ -719,7 +727,9 @@ public final class SendQueue: @unchecked Sendable {
 
     /// Checks the system version and completeness. false when the user must be asked.
     private func approve(_ it: Item, _ c: Console) -> Bool {
-        let space = sync({ it.force }) ? nil : client(c.address).freeSpace()
+        let space = sync({ it.force }) ? nil : client(c.address).freeSpace() ?? sync {
+            measured.flatMap { $0.ip == c.ip && $0.until > Date() ? max(0, $0.free) : nil }
+        }
         return sync {
             guard !it.force else { return true }
             let i = it.view.info

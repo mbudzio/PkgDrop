@@ -21,6 +21,16 @@ public struct RootView: View {
         .alert(tr("Aktualizacja", "Update"), isPresented: Binding(get: { model.updateAlert != nil }, set: { if !$0 { model.updateAlert = nil } })) {
             Button("OK") {}
         } message: { Text(model.updateAlert ?? "") }
+        .alert(tr("Sprawdzić wolne miejsce na PS4?", "Check free space on the PS4?"), isPresented: $model.askSpace) {
+            Button(tr("Sprawdź", "Check")) { model.readSpace() }
+            Button(tr("Anuluj", "Cancel"), role: .cancel) {}
+        } message: {
+            Text(tr("PkgDrop wyśle do BinLoadera w GoldHEN mały program, który odczyta stan dysków i zakończy pracę. Niczego nie instaluje ani nie zapisuje.\n\nW rzadkich przypadkach taki program może zawiesić konsolę. Sprawdzaj, gdy nikt nie gra i nic się nie pobiera.",
+                    "PkgDrop will send a small program to GoldHEN's BinLoader. It reads the drives and ends. It doesn't install or save anything.\n\nIn rare cases a program like this can freeze the console. Check when nobody is playing and nothing is downloading."))
+        }
+        .alert(tr("Nie sprawdzono wolnego miejsca", "Free space wasn't checked"), isPresented: Binding(get: { model.spaceProblem != nil }, set: { if !$0 { model.spaceProblem = nil } })) {
+            Button("OK") {}
+        } message: { Text(model.spaceProblem ?? "") }
     }
 }
 

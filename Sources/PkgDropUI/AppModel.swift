@@ -29,6 +29,8 @@ struct Settings: Codable, Equatable {
     var tokens: [String] = []
     var notifyDone = true
     var notifyError = true
+    /// The user has agreed to sending the small program that reads free space.
+    var readsSpace = false
 
     init() {}
 
@@ -45,6 +47,7 @@ struct Settings: Codable, Equatable {
         tokens = (try? c.decode([String].self, forKey: .tokens)) ?? []
         notifyDone = (try? c.decode(Bool.self, forKey: .notifyDone)) ?? true
         notifyError = (try? c.decode(Bool.self, forKey: .notifyError)) ?? true
+        readsSpace = (try? c.decode(Bool.self, forKey: .readsSpace)) ?? false
     }
 }
 
@@ -63,6 +66,11 @@ public final class AppModel: ObservableObject {
     @Published var checked = false
     /// Free space on the console, when its installer reports it.
     @Published var free: Int64?
+    /// The drives as read by "Check space".
+    @Published var storage: Storage?
+    @Published var readingSpace = false
+    @Published var askSpace = false
+    @Published var spaceProblem: String?
     @Published var page = Page.queue
     @Published var tab = SettingsTab.general
     /// 0 when the local server is off.
@@ -135,7 +143,7 @@ public final class AppModel: ObservableObject {
         if settings.language != old.language { settings.language.activate() }
         if settings.theme != old.theme { applyTheme() }
         apply()
-        if console?.address != old.consoles.first(where: { $0.id == old.selected })?.address { online = false; checked = false; free = nil; freeChecked = .distantPast; lastProbe = .distantPast }
+        if console?.address != old.consoles.first(where: { $0.id == old.selected })?.address { online = false; checked = false; free = nil; storage = nil; freeChecked = .distantPast; lastProbe = .distantPast }
         guard live else { return }
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -260,6 +268,39 @@ public final class AppModel: ObservableObject {
         c.port = nil
         save(c, select: true)
         found = nil
+    }
+
+    // MARK: Free space
+
+    /// A transfer could be disturbed, and the program must not run twice at once.
+    var canReadSpace: Bool { console != nil && active == nil && !readingSpace }
+
+    func checkSpace() {
+        guard canReadSpace else { return }
+        if settings.readsSpace { readSpace() } else { askSpace = true }
+    }
+
+    func readSpace() {
+        guard canReadSpace, let c = console else { return }
+        settings.readsSpace = true
+        readingSpace = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            let r = Result { try Storage.read(ip: c.ip) }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.readingSpace = false
+                guard self.console?.address == c.address else { return }
+                switch r {
+                case .success(let s):
+                    self.storage = s
+                    self.queue.measured(s.extended == nil ? s.main?.free : nil, ip: c.ip)
+                    Log.shared.add("PS4 storage: " + s.volumes.map { "\($0.path) \($0.free)/\($0.total)" }.joined(separator: ", "))
+                case .failure(let e):
+                    self.spaceProblem = (e as? Problem)?.text ?? e.localizedDescription
+                    Log.shared.add("PS4 storage: \((e as? Problem)?.text ?? "\(e)")")
+                }
+            }
+        }
     }
 
     // MARK: Aktualizacje

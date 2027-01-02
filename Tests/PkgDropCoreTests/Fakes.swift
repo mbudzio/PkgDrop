@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 @testable import PkgDropCore
 
@@ -141,5 +142,45 @@ final class FakePS4 {
             }
             if delay > 0 { Thread.sleep(forTimeInterval: delay) }
         }
+    }
+}
+
+/// Stands in for GoldHEN's BinLoader: takes one program, then answers once on the second port.
+final class FakeLoader {
+    private(set) var port: UInt16 = 0
+    private(set) var answerPort: UInt16 = 0
+    private let lock = NSLock()
+    private var data = Data()
+    var received: Data { lock.lock(); defer { lock.unlock() }; return data }
+
+    private static func listener(_ port: inout UInt16) -> Int32 {
+        let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        var on: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, socklen_t(MemoryLayout<Int32>.size))
+        var a = Socket.address("127.0.0.1", port)!
+        var n = socklen_t(MemoryLayout<sockaddr_in>.size)
+        withUnsafeMutablePointer(to: &a) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { p in
+            _ = Darwin.bind(fd, p, n); _ = Darwin.listen(fd, 1); _ = getsockname(fd, p, &n)
+        } }
+        port = UInt16(bigEndian: a.sin_port)
+        return fd
+    }
+
+    init(answer: String?) {
+        var p: UInt16 = 0, q: UInt16 = 0
+        let fd = FakeLoader.listener(&p)
+        Darwin.close(FakeLoader.listener(&q))
+        port = p; answerPort = q
+        Thread { [self] in
+            let s = Socket(fd: Darwin.accept(fd, nil, nil))
+            while let d = s.read(4096), !d.isEmpty { lock.lock(); data.append(d); lock.unlock() }
+            s.close(); Darwin.close(fd)
+            guard let answer else { return }
+            usleep(600_000)
+            let f = FakeLoader.listener(&q)
+            let c = Socket(fd: Darwin.accept(f, nil, nil))
+            _ = c.write(Data(answer.utf8))
+            c.close(); Darwin.close(f)
+        }.start()
     }
 }
