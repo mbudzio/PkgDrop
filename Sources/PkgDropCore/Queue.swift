@@ -761,9 +761,8 @@ public final class SendQueue: @unchecked Sendable {
 
     /// Link: odczytuje dane pakietu albo od razu pobiera plik na Maca.
     private func prepare(_ it: Item) throws {
-        guard let u = sync({ it.source }) else { throw Problem("Plik już nie istnieje. Dodaj go ponownie.", "The file no longer exists. Add it again.") }
+        guard var u = sync({ it.source }) else { throw Problem("Plik już nie istnieje. Dodaj go ponownie.", "The file no longer exists. Add it again.") }
         sync { it.direct = nil }
-        var u = u
         if Links.isGitHub(u) {
             if sync({ it.viaMac }) { return try fetch(it) }
             let file = try Links.resolve(u)
