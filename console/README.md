@@ -1,6 +1,6 @@
 # pkgdrop-storage
 
-The small program that PkgDrop sends to the PS4 when you press "Check space". It reads the size and free space of the console's drives, hands the result to the Mac and ends. It stays in memory only: nothing is installed or written to the console.
+The small program that PkgDrop starts on the PS4 to show its free space. It waits on port 9095 and answers each connection with one line of JSON: the size and free space of the console's drives. When nobody has asked for a minute, it ends. It lives in memory only: nothing is installed or written to the console. Anyone on your home network can read the free space while it runs, and nothing else.
 
 - `storage.c` is the whole source. It uses only basic system calls with fixed numbers, so it doesn't depend on the system version.
 - `make` builds `pkgdrop-storage.bin` (GoldHEN's BinLoader, port 9090) and `pkgdrop-storage.elf` (elfldr, port 9021). It needs clang, lld and llvm-objcopy.

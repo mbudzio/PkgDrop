@@ -3,8 +3,9 @@
  *
  * Two builds from this file:
  *   pkgdrop-storage.elf  for an ELF loader such as elfldr (port 9021): prints to the loader's connection and exits.
- *   pkgdrop-storage.bin  for GoldHEN's BinLoader (port 9090): waits up to 20 seconds for one connection on port 9095,
- *                        sends the line and returns. It never exits, because the process belongs to the loader.
+ *   pkgdrop-storage.bin  for GoldHEN's BinLoader (port 9090): stays in memory and sends a fresh line to everyone who
+ *                        connects to port 9095. It returns when nobody has asked for a minute. It never exits,
+ *                        because the process belongs to the loader.
  *
  * It uses a few FreeBSD system calls with fixed numbers and no libraries or kernel offsets, so nothing here depends
  * on the system version. It doesn't open, create or change any file.
@@ -79,10 +80,11 @@ static void volume(struct out *o, const char *path, const union fsbuf *f, int *c
 {
     /* bavail is negative once only the system's reserve is left. */
     u64 free = f->s.bavail > 0 ? (u64)f->s.bavail : 0;
-    if (free > f->s.blocks) free = f->s.blocks;
+    if (free > f->s.bfree) free = f->s.bfree;
     put(o, (*count)++ ? ",{\"path\":\"" : "{\"path\":\"");
     put(o, path);
-    put(o, "\",\"total\":"); num(o, f->s.blocks * f->s.bsize);
+    /* The PS4 shows the size without the system's reserve: what is used plus what can still be used. */
+    put(o, "\",\"total\":"); num(o, (f->s.blocks - f->s.bfree + free) * f->s.bsize);
     put(o, ",\"free\":"); num(o, free * f->s.bsize);
     put(o, "}");
 }
@@ -114,38 +116,44 @@ static int collect(struct out *o)
 
 #ifdef SHARED_PROCESS
 
-enum { PORT = 9095, WAIT_MS = 20000 };
+enum { PORT = 9095, WAIT_MS = 60000, EINTR = 4 };
 
-static void serve(const struct out *o)
+static void answer(i64 c)
+{
+    struct out o;
+    int on = 1;
+    collect(&o);
+    /* A client that has already left must not raise SIGPIPE in the loader's process. */
+    sys6(SYS_setsockopt, c, 0xffff, 0x800, (i64)&on, sizeof on); /* SO_NOSIGPIPE */
+    for (u64 done = 0; done < o.n;) {
+        i64 w = sys6(SYS_sendto, c, (i64)(o.b + done), (i64)(o.n - done), 0x20000, 0); /* MSG_NOSIGNAL */
+        if (w <= 0) break;
+        done += (u64)w;
+    }
+}
+
+__attribute__((used, section(".text.start"))) int _start(void)
 {
     struct { unsigned char len, family; u16 port; u32 addr; u64 zero; } at = { 16, 2, (u16)((PORT & 255) << 8 | PORT >> 8), 0, 0 };
     struct { int fd; short events, revents; } wait = { 0, 1, 0 };
     int on = 1;
     i64 s = sys(SYS_socket, 2, 1, 0);
-    if (s < 0) return;
+    if (s < 0) return 1;
     sys6(SYS_setsockopt, s, 0xffff, 4, (i64)&on, sizeof on); /* SO_REUSEADDR */
     wait.fd = (int)s;
-    if (sys(SYS_bind, s, (i64)&at, sizeof at) == 0 && sys(SYS_listen, s, 1, 0) == 0 && sys(SYS_poll, (i64)&wait, 1, WAIT_MS) == 1) {
-        i64 c = sys(SYS_accept, s, 0, 0);
-        if (c >= 0) {
-            /* A client that has already left must not raise SIGPIPE in the loader's process. */
-            sys6(SYS_setsockopt, c, 0xffff, 0x800, (i64)&on, sizeof on); /* SO_NOSIGPIPE */
-            for (u64 done = 0; done < o->n;) {
-                i64 w = sys6(SYS_sendto, c, (i64)(o->b + done), (i64)(o->n - done), 0x20000, 0); /* MSG_NOSIGNAL */
-                if (w <= 0) break;
-                done += (u64)w;
-            }
+    /* If the port is taken, an earlier copy is still running and this one isn't needed. */
+    if (sys(SYS_bind, s, (i64)&at, sizeof at) == 0 && sys(SYS_listen, s, 4, 0) == 0) {
+        for (;;) {
+            i64 n = sys(SYS_poll, (i64)&wait, 1, WAIT_MS);
+            if (n == -EINTR) continue;
+            if (n != 1 || !(wait.revents & 1)) break;
+            i64 c = sys(SYS_accept, s, 0, 0);
+            if (c < 0) break;
+            answer(c);
             sys(SYS_close, c, 0, 0);
         }
     }
     sys(SYS_close, s, 0, 0);
-}
-
-__attribute__((used, section(".text.start"))) int _start(void)
-{
-    struct out o;
-    collect(&o);
-    serve(&o);
     return 0;
 }
 

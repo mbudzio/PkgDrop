@@ -21,14 +21,14 @@ public struct RootView: View {
         .alert(tr("Aktualizacja", "Update"), isPresented: Binding(get: { model.updateAlert != nil }, set: { if !$0 { model.updateAlert = nil } })) {
             Button("OK") {}
         } message: { Text(model.updateAlert ?? "") }
-        .alert(tr("Sprawdzić wolne miejsce na PS4?", "Check free space on the PS4?"), isPresented: $model.askSpace) {
-            Button(tr("Sprawdź", "Check")) { model.readSpace() }
+        .alert(tr("Pokazywać wolne miejsce na PS4?", "Show free space on the PS4?"), isPresented: $model.askSpace) {
+            Button(tr("Włącz", "Turn on")) { model.allowSpace() }
             Button(tr("Anuluj", "Cancel"), role: .cancel) {}
         } message: {
-            Text(tr("PkgDrop wyśle do BinLoadera w GoldHEN mały program, który odczyta stan dysków i zakończy pracę. Niczego nie instaluje ani nie zapisuje.\n\nW rzadkich przypadkach taki program może zawiesić konsolę. Sprawdzaj, gdy nikt nie gra i nic się nie pobiera.",
-                    "PkgDrop will send a small program to GoldHEN's BinLoader. It reads the drives and ends. It doesn't install or save anything.\n\nIn rare cases a program like this can freeze the console. Check when nobody is playing and nothing is downloading."))
+            Text(tr("PkgDrop uruchomi na PS4 mały program przez BinLoader w GoldHEN. Program działa w pamięci konsoli i tylko odczytuje stan dysków. Niczego nie instaluje ani nie zapisuje, a minutę po zamknięciu PkgDrop sam się wyłącza.\n\nW rzadkich przypadkach taki program może zawiesić konsolę. Włącz go, gdy nikt nie gra. Możesz go wyłączyć w Ustawieniach.",
+                    "PkgDrop will start a small program on the PS4 through GoldHEN's BinLoader. It runs in the console's memory and only reads the drives. It doesn't install or save anything, and ends by itself a minute after PkgDrop closes.\n\nIn rare cases a program like this can freeze the console. Turn it on when nobody is playing. You can turn it off in Settings."))
         }
-        .alert(tr("Nie sprawdzono wolnego miejsca", "Free space wasn't checked"), isPresented: Binding(get: { model.spaceProblem != nil }, set: { if !$0 { model.spaceProblem = nil } })) {
+        .alert(tr("Nie odczytano wolnego miejsca", "Free space wasn't read"), isPresented: Binding(get: { model.spaceProblem != nil }, set: { if !$0 { model.spaceProblem = nil } })) {
             Button("OK") {}
         } message: { Text(model.spaceProblem ?? "") }
     }

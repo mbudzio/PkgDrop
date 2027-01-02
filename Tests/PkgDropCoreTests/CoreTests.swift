@@ -219,17 +219,13 @@ final class CoreTests: XCTestCase {
         wait(.done)
     }
 
-    func testMeasuredSpace() throws {
-        queue.measured(400_000, ip: "127.0.0.1")
-        queue.add(files: [try file("a.pkg", TestPkg.make(title: "A", id: "AAAA00001"))])
+    func testSpaceReader() throws {
+        queue.readSpace(with: { $0 == "127.0.0.1" ? 100_000 : nil })
+        queue.add(files: [try file("a.pkg", TestPkg.make())])
+        XCTAssertTrue(wait(.held).error?.pl.contains("brakuje 200 KB") ?? false)
+        queue.readSpace(with: nil)
+        try queue.retry(queue.snapshot()[0].id)
         wait(.done)
-        // the first package took 300 KB of the 400 KB
-        queue.add(files: [try file("b.pkg", TestPkg.make(title: "B", id: "BBBB00001"))])
-        XCTAssertTrue(wait(.held, 1).error?.pl.contains("brakuje 200 KB") ?? false)
-        // another console's value isn't used
-        queue.measured(1, ip: "10.0.0.1")
-        try queue.retry(queue.snapshot()[1].id)
-        wait(.done, 1)
     }
 
     func testRetryIsNext() throws {

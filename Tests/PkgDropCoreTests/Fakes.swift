@@ -166,6 +166,18 @@ final class FakeLoader {
         return fd
     }
 
+    /// A program that is already running. Gives its port.
+    static func answering(_ text: String) -> UInt16 {
+        var p: UInt16 = 0
+        let fd = listener(&p)
+        Thread {
+            let c = Socket(fd: Darwin.accept(fd, nil, nil))
+            _ = c.write(Data(text.utf8))
+            c.close(); Darwin.close(fd)
+        }.start()
+        return p
+    }
+
     init(answer: String?) {
         var p: UInt16 = 0, q: UInt16 = 0
         let fd = FakeLoader.listener(&p)

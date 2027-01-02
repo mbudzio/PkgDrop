@@ -116,7 +116,8 @@ final class UITests: XCTestCase {
         model.update = Update(version: "9.9", notes: "", page: URL(string: "https://example.com")!, zip: URL(string: "https://example.com")!, sha256: nil)
         try shot(RootView(model: model), "1-aktualizacja", 960, 620, dark: true)
         model.update = nil
-        model.storage = Storage(volumes: [.init(path: "/user", total: 444_006_027_264, free: 74_515_877_888)])
+        model.settings.readsSpace = true
+        model.storage = Storage(volumes: [.init(path: "/user", total: 408_485_543_936, free: 74_515_877_888)])
         let was = model.items
         model.items = []
         try shot(RootView(model: model), "8-miejsce", 960, 620)
@@ -124,7 +125,7 @@ final class UITests: XCTestCase {
         try shot(RootView(model: model), "8-miejsce-ciemny", 960, 620, dark: true)
         model.readingSpace = true
         try shot(RootView(model: model), "8-sprawdza", 960, 620, dark: true)
-        model.readingSpace = false; model.storage = nil
+        model.readingSpace = false; model.settings.readsSpace = false
         let before = model.items
         model.items[0].state = .sending; model.items[0].note = nil; model.items[0].speed = 3_900_000; model.items[0].background = true
         try shot(RootView(model: model), "1-w-tle", 960, 620, dark: true)

@@ -4,10 +4,10 @@ A heading that ends in "(pre-release)" creates a pre-release on GitHub. Removing
 
 ## 2.3
 
-- "Check PS4 space" shows how much room is left on the console's drives, with any installer.
-  PkgDrop sends a tiny program to GoldHEN's BinLoader, which reads the drives and ends.
-  Nothing is installed or saved on the PS4. It asks before the first use.
-- For half an hour after a check, PkgDrop warns before sending a package that won't fit.
+- Free space on the PS4, always up to date and with any installer. When you turn it on,
+  PkgDrop starts a tiny program through GoldHEN's BinLoader. It runs in the console's
+  memory, only reads the drives, and ends by itself a minute after PkgDrop closes.
+- PkgDrop warns before sending a package that won't fit.
 - "Unknown" no longer appears in place of the free space.
 
 ## 2.2.2

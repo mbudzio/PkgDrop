@@ -107,7 +107,7 @@ struct QueueView: View {
             p.append(tr("Wolne miejsce na PS4: ", "Free space on the PS4: ") + Texts.size(n))
         } else if let s = model.storage, let v = s.main {
             p.append(tr("Wolne na PS4: \(Texts.size(v.free)) z \(Texts.size(v.total))", "Free on the PS4: \(Texts.size(v.free)) of \(Texts.size(v.total))")
-                + (s.extended.map { tr(", dysk zewnętrzny: ", ", extended storage: ") + Texts.size($0.free) } ?? "") + " (\(Texts.moment(s.date)))")
+                + (s.extended.map { tr(", dysk zewnętrzny: ", ", extended storage: ") + Texts.size($0.free) } ?? "") + (model.spaceIsFresh ? "" : " (\(Texts.moment(s.date)))"))
         }
         if left.isEmpty {
             p.append(model.items.isEmpty ? tr("Kolejka jest pusta", "The queue is empty") : attention == 0 ? tr("Wszystko wysłane", "Everything is sent") : tr("Nic nie czeka na wysłanie", "Nothing is waiting to be sent"))
@@ -121,9 +121,9 @@ struct QueueView: View {
             Spacer(minLength: 8)
             if model.readingSpace {
                 ProgressView().controlSize(.small)
-                Text(tr("Sprawdzam miejsce…", "Checking space…")).foregroundColor(.mute).fixedSize()
-            } else if model.console != nil, model.free == nil {
-                Button(tr("Sprawdź miejsce na PS4", "Check PS4 space")) { model.checkSpace() }.buttonStyle(Plain()).fixedSize().disabled(!model.canReadSpace)
+                Text(tr("Odczytuję miejsce…", "Reading space…")).foregroundColor(.mute).fixedSize()
+            } else if model.console != nil, model.free == nil, !model.spaceIsFresh {
+                Button(model.settings.readsSpace ? tr("Odczytaj miejsce na PS4", "Read PS4 space") : tr("Pokaż wolne miejsce na PS4", "Show PS4 free space")) { model.checkSpace() }.buttonStyle(Plain()).fixedSize().disabled(!model.canReadSpace)
                     .help(model.active == nil ? tr("Odczytuje wolne miejsce przez BinLoader w GoldHEN.", "Reads the free space through GoldHEN's BinLoader.")
                                               : tr("Dostępne po zakończeniu wysyłania.", "Available once the transfer has finished."))
             }

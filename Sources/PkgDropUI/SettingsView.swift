@@ -65,6 +65,11 @@ struct SettingsPage: View {
                 .labelsHidden().frame(width: 170)
             }
             Hairline()
+            SettingLine(tr("Wolne miejsce na PS4", "Free space on the PS4"), tr("Mały program działa w pamięci PS4, gdy PkgDrop jest otwarty. Wymaga BinLoadera w GoldHEN.", "A small program runs in the PS4's memory while PkgDrop is open. Needs GoldHEN's BinLoader.")) {
+                Switch(label: tr("Wolne miejsce na PS4", "Free space on the PS4"),
+                       on: Binding(get: { model.settings.readsSpace }, set: { if $0 { model.askSpace = true } else { model.settings.readsSpace = false } }))
+            }
+            Hairline()
             SettingLine(tr("Pierwsza konfiguracja", "First setup"), tr("Pokazuje kroki łączenia z PS4.", "Shows the steps for connecting to the PS4.")) {
                 Button(tr("Uruchom ponownie", "Run again")) { model.settings.ready = false }.buttonStyle(Secondary())
             }

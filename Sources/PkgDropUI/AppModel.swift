@@ -100,6 +100,10 @@ public final class AppModel: ObservableObject {
     private var lastProbe = Date.distantPast
     private var freeChecked = Date.distantPast
     private var heldByServer = false
+    private var askingSpace = false
+    private var spaceFailed = false
+    private var spaceAsked = Date.distantPast
+    private var spaceStarted = Date.distantPast
     private var file: URL { folder.appendingPathComponent("settings.json") }
 
     init(folder: URL, live: Bool) {
@@ -135,6 +139,8 @@ public final class AppModel: ObservableObject {
 
     private func apply() {
         queue.use(console)
+        // With extended storage it isn't known which drive games go to, so there's no warning.
+        queue.readSpace(with: settings.readsSpace ? { ip in Storage.ask(ip: ip).flatMap { $0.extended == nil ? $0.main?.free : nil } } : nil)
         remote.update(access: .init(enabled: settings.phone, pin: settings.pin, tokens: settings.tokens))
         remote.update(status: .init(console: console?.name ?? "", online: online))
     }
@@ -142,8 +148,9 @@ public final class AppModel: ObservableObject {
     private func changed(from old: Settings) {
         if settings.language != old.language { settings.language.activate() }
         if settings.theme != old.theme { applyTheme() }
+        if !settings.readsSpace { storage = nil; spaceFailed = false }
         apply()
-        if console?.address != old.consoles.first(where: { $0.id == old.selected })?.address { online = false; checked = false; free = nil; storage = nil; freeChecked = .distantPast; lastProbe = .distantPast }
+        if console?.address != old.consoles.first(where: { $0.id == old.selected })?.address { online = false; checked = false; free = nil; storage = nil; spaceFailed = false; spaceAsked = .distantPast; spaceStarted = .distantPast; freeChecked = .distantPast; lastProbe = .distantPast }
         guard live else { return }
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -154,6 +161,7 @@ public final class AppModel: ObservableObject {
     }
 
     private func refresh() {
+        if live { followSpace() }
         let new = queue.snapshot()
         if new != items { items = new }
         if held != queue.isHeld { held = queue.isHeld }
@@ -272,33 +280,62 @@ public final class AppModel: ObservableObject {
 
     // MARK: Free space
 
-    /// A transfer could be disturbed, and the program must not run twice at once.
+    /// A transfer could be disturbed, and the program must not be started twice at once.
     var canReadSpace: Bool { console != nil && active == nil && !readingSpace }
+    var spaceIsFresh: Bool { storage.map { Date().timeIntervalSince($0.date) < 90 } ?? false }
 
     func checkSpace() {
         guard canReadSpace else { return }
-        if settings.readsSpace { readSpace() } else { askSpace = true }
+        if settings.readsSpace { startSpace() } else { askSpace = true }
     }
 
-    func readSpace() {
-        guard canReadSpace, let c = console else { return }
+    func allowSpace() {
         settings.readsSpace = true
+        startSpace()
+    }
+
+    /// Starts the program on the console, or uses the one that is already running.
+    private func startSpace() {
+        guard canReadSpace, let c = console else { return }
         readingSpace = true
+        spaceStarted = Date()
         DispatchQueue.global(qos: .userInitiated).async {
-            let r = Result { try Storage.read(ip: c.ip) }
+            let r = Result { try Storage.start(ip: c.ip) }
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 self.readingSpace = false
+                self.spaceAsked = Date()
                 guard self.console?.address == c.address else { return }
                 switch r {
                 case .success(let s):
                     self.storage = s
-                    self.queue.measured(s.extended == nil ? s.main?.free : nil, ip: c.ip)
+                    self.spaceFailed = false
                     Log.shared.add("PS4 storage: " + s.volumes.map { "\($0.path) \($0.free)/\($0.total)" }.joined(separator: ", "))
                 case .failure(let e):
+                    // After a failure only the user can start it again.
+                    self.spaceFailed = true
                     self.spaceProblem = (e as? Problem)?.text ?? e.localizedDescription
                     Log.shared.add("PS4 storage: \((e as? Problem)?.text ?? "\(e)")")
                 }
+            }
+        }
+    }
+
+    /// Every 20 seconds asks the running program. Starts it when it's gone, but only while the installer is on the PS4's screen
+    /// (so no game is running), nothing is being sent, and no more often than every 10 minutes.
+    private func followSpace() {
+        guard settings.readsSpace, !readingSpace, !askingSpace, Date().timeIntervalSince(spaceAsked) > 20, let c = console else { return }
+        askingSpace = true
+        let mayStart = online && active == nil && !spaceFailed && Date().timeIntervalSince(spaceStarted) > 600
+        DispatchQueue.global().async {
+            let s = Storage.ask(ip: c.ip)
+            let start = s == nil && mayStart && PS4Client(ip: c.ip, port: c.port ?? PS4Client.defaultPort).status() == .ready
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.askingSpace = false
+                self.spaceAsked = Date()
+                guard self.console?.address == c.address, self.settings.readsSpace else { return }
+                if let s { self.storage = s } else if start { self.startSpace() }
             }
         }
     }

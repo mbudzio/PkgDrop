@@ -33,6 +33,7 @@ int main(int c, char **v) {
       long to = nr == 97 ? 41 : nr == 105 ? 54 : nr == 104 ? 49 : nr == 106 ? 50 : nr == 209 ? 7 : nr == 30 ? 43 : nr == 133 ? 44 : nr == 6 ? 3 : 0;
       if (to) {
         struct user_regs_struct z = r; z.orig_rax = to;
+        if (nr == 209 && getenv("WAIT")) { if (r.rdx != 60000) return 4; z.rdx = atoi(getenv("WAIT")); }
         if (nr == 105) { if (r.rsi != 0xffff) return 4; z.rsi = 1; z.rdx = r.rdx == 4 ? 2 : 9; }
         if (nr == 133) { if (r.r10 != 0x20000) return 4; z.r10 = 0x4000; }
         if (nr == 104) { unsigned short fam = 2; struct iovec a = {&fam, 2}, b = {(void *)r.rsi, 2}; unsigned short was; struct iovec w = {&was, 2}; process_vm_readv(k, &w, 1, &b, 1, 0); if (was != 0x0210) return 4; process_vm_writev(k, &a, 1, &b, 1, 0); }

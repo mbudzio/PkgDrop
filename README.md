@@ -14,7 +14,7 @@ A native Mac app that sends `.pkg` files to a PS4 over your local network — by
 - Shows progress, speed and time left. Pause, resume or cancel any transfer.
 - Reads each package and shows its icon, title, version, size and required system version before sending.
 - Sends split packages (name_0.pkg, name_1.pkg, …) as one and says "Installed" only when the PS4 confirms it.
-- Checks the free space on the PS4 when you ask, if GoldHEN's BinLoader is on ([how it works](console/README.md)).
+- Shows the free space on the PS4, if you turn it on and GoldHEN's BinLoader is running ([how it works](console/README.md)).
 - Finds consoles on your network and remembers several of them.
 - Optional page for your phone, protected with a PIN.
 - English and Polish, light and dark mode.

@@ -19,10 +19,21 @@ public struct Storage: Equatable {
                                           "Can't connect to BinLoader on the PS4. Turn it on: GoldHEN → Server Settings → BinLoader (PayLoader in newer versions).")
     public static let silent = Problem("PS4 przyjęła program, ale nie odpowiedziała. Nie ponawiaj od razu: uruchom PS4 i GoldHEN ponownie, a potem spróbuj jeszcze raz.",
                                        "The PS4 took the program but didn't answer. Don't retry right away: restart the PS4 and GoldHEN, then try again.")
-    public static let unreadable = Problem("PS4 odpowiedziała, ale nie podała wolnego miejsca.", "The PS4 answered but didn't give its free space.")
 
-    /// Sends the program to the loader once and collects its answer. Never just tests the loader's port: some loaders take only one connection.
-    public static func read(ip: String, loader: UInt16 = 9090, answer: UInt16 = 9095, wait: Double = 18) throws -> Storage {
+    /// Asks the program that is already running on the console. nil when it isn't there.
+    public static func ask(ip: String, port: UInt16 = 9095) -> Storage? {
+        guard let s = Socket.connect(ip, port, timeout: 1.5) else { return nil }
+        defer { s.close() }
+        s.setTimeout(4)
+        var d = Data()
+        while d.count < 20_000, let x = s.read(4096), !x.isEmpty { d.append(x) }
+        return parse(d)
+    }
+
+    /// Starts the program through the loader and waits for its first answer. It stays in the console's memory and ends by itself
+    /// a minute after the last question. Never just tests the loader's port: some loaders take only one connection.
+    public static func start(ip: String, loader: UInt16 = 9090, port: UInt16 = 9095, wait: Double = 15) throws -> Storage {
+        if let s = ask(ip: ip, port: port) { return s }
         guard let s = Socket.connect(ip, loader, timeout: 3) else { throw loaderOff }
         let sent = s.write(StorageProgram.code)
         s.close()
@@ -30,13 +41,7 @@ public struct Storage: Equatable {
         let end = Date().addingTimeInterval(wait)
         while Date() < end {
             Thread.sleep(forTimeInterval: 0.4)
-            guard let a = Socket.connect(ip, answer, timeout: 2) else { continue }
-            defer { a.close() }
-            a.setTimeout(5)
-            var d = Data()
-            while d.count < 20_000, let x = a.read(4096), !x.isEmpty { d.append(x) }
-            guard let r = parse(d) else { throw unreadable }
-            return r
+            if let r = ask(ip: ip, port: port) { return r }
         }
         throw silent
     }
