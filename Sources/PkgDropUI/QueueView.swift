@@ -15,6 +15,7 @@ struct QueueView: View {
     var body: some View {
         VStack(spacing: 0) {
             VStack(spacing: 12) {
+                if model.showsSpace { SpaceCard(model: model) }
                 if model.checked || model.console == nil, !model.online { ConnectionBanner(model: model) }
                 DropZone(model: model, over: over).frame(maxHeight: model.items.isEmpty ? .infinity : 184)
             }
@@ -103,12 +104,6 @@ struct QueueView: View {
         let bytes = left.reduce(Int64(0)) { $0 + max(0, $1.size - $1.bytes) }
         let attention = model.items.filter { $0.group == .attention || $0.blocked }.count
         var p = [String]()
-        if let n = model.free {
-            p.append(tr("Wolne miejsce na PS4: ", "Free space on the PS4: ") + Texts.size(n))
-        } else if let s = model.storage, let v = s.main {
-            p.append(tr("Wolne na PS4: \(Texts.size(v.free)) z \(Texts.size(v.total))", "Free on the PS4: \(Texts.size(v.free)) of \(Texts.size(v.total))")
-                + (s.extended.map { tr(", dysk zewnętrzny: ", ", extended storage: ") + Texts.size($0.free) } ?? "") + (model.spaceIsFresh ? "" : " (\(Texts.moment(s.date)))"))
-        }
         if left.isEmpty {
             p.append(model.items.isEmpty ? tr("Kolejka jest pusta", "The queue is empty") : attention == 0 ? tr("Wszystko wysłane", "Everything is sent") : tr("Nic nie czeka na wysłanie", "Nothing is waiting to be sent"))
         } else {
@@ -119,16 +114,84 @@ struct QueueView: View {
         return HStack(spacing: 12) {
             Text(p.joined(separator: "  •  ")).monospacedDigit().foregroundColor(.mute).lineLimit(1).truncationMode(.tail)
             Spacer(minLength: 8)
-            if model.readingSpace {
-                ProgressView().controlSize(.small)
-                Text(tr("Odczytuję miejsce…", "Reading space…")).foregroundColor(.mute).fixedSize()
-            } else if model.console != nil, model.free == nil, !model.spaceIsFresh {
-                Button(model.settings.readsSpace ? tr("Odczytaj miejsce na PS4", "Read PS4 space") : tr("Pokaż wolne miejsce na PS4", "Show PS4 free space")) { model.checkSpace() }.buttonStyle(Plain()).fixedSize().disabled(!model.canReadSpace)
+            if model.console != nil, !model.showsSpace {
+                Button(tr("Pokaż wolne miejsce na PS4", "Show PS4 free space")) { model.checkSpace() }.buttonStyle(Plain()).fixedSize().disabled(!model.canReadSpace)
                     .help(model.active == nil ? tr("Odczytuje wolne miejsce przez BinLoader w GoldHEN.", "Reads the free space through GoldHEN's BinLoader.")
                                               : tr("Dostępne po zakończeniu wysyłania.", "Available once the transfer has finished."))
             }
         }
         .font(.system(size: 12)).padding(.horizontal, 18).frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
+    }
+}
+
+/// Free space on the console, at the top of the queue.
+struct SpaceCard: View {
+    @ObservedObject var model: AppModel
+
+    private var drive: Storage.Volume? { model.storage?.main }
+    private var free: Int64? { drive?.free ?? model.free }
+
+    /// What is still waiting to be sent, when it won't all fit. With extended storage it isn't known which drive it goes to.
+    private var lack: Int64? {
+        guard let free, model.storage?.extended == nil else { return nil }
+        let need = model.items.filter { $0.state == .waiting }.reduce(Int64(0)) { $0 + $1.size }
+        return need > free ? need - free : nil
+    }
+
+    private var tight: Bool { lack != nil || drive.map { Double($0.free) < Double($0.total) * 0.1 } ?? false }
+
+    var body: some View {
+        HStack(spacing: 14) {
+            Image(systemName: "internaldrive.fill").font(.system(size: 24)).foregroundColor(tight ? .warn : .act).frame(width: 30).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    if let free {
+                        Text(Texts.size(free)).font(.system(size: 24, weight: .bold)).foregroundColor(tight ? .warnText : .ink).fixedSize()
+                        Text(drive.map { tr("wolne z \(Texts.size($0.total)) na PS4", "free of \(Texts.size($0.total)) on the PS4") } ?? tr("wolne na PS4", "free on the PS4"))
+                            .font(.system(size: 15)).foregroundColor(.mute).lineLimit(1)
+                    } else {
+                        Text(tr("Wolne miejsce na PS4", "Free space on the PS4")).font(.system(size: 17, weight: .semibold))
+                        Text(model.readingSpace ? "" : tr("nie odczytano", "not read yet")).font(.system(size: 15)).foregroundColor(.mute)
+                    }
+                    Spacer(minLength: 8)
+                    status
+                }
+                if let d = drive { meter(d) }
+            }
+        }
+        .monospacedDigit()
+        .padding(.horizontal, 16).padding(.vertical, 11)
+        .card(11)
+    }
+
+    @ViewBuilder private var status: some View {
+        if model.readingSpace {
+            ProgressView().controlSize(.small)
+            Text(tr("Odczytuję…", "Reading…")).font(.system(size: 13)).foregroundColor(.mute).fixedSize()
+        } else if let lack {
+            Label(tr("Na kolejkę brakuje \(Texts.size(lack))", "The queue needs \(Texts.size(lack)) more"), systemImage: "exclamationmark.triangle.fill")
+                .font(.system(size: 14, weight: .medium)).foregroundColor(.warnText).lineLimit(1)
+        } else if let x = model.storage?.extended {
+            Text(tr("Dysk zewnętrzny: \(Texts.size(x.free)) wolne", "Extended storage: \(Texts.size(x.free)) free")).font(.system(size: 14)).foregroundColor(.mute).lineLimit(1)
+        } else if model.free == nil, !model.spaceIsFresh {
+            if let s = model.storage { Text(tr("Stan z ", "As of ") + Texts.moment(s.date)).font(.system(size: 13)).foregroundColor(.mute).fixedSize() }
+            Button(tr("Odczytaj", "Read")) { model.checkSpace() }.buttonStyle(Secondary(height: 26)).disabled(!model.canReadSpace)
+                .help(model.active == nil ? "" : tr("Dostępne po zakończeniu wysyłania.", "Available once the transfer has finished."))
+        }
+    }
+
+    private func meter(_ d: Storage.Volume) -> some View {
+        let used = Double(d.total - d.free) / Double(d.total)
+        return GeometryReader { g in
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.slot)
+                Capsule().fill(tight ? Color.warn : Color.act).frame(width: max(8, g.size.width * min(1, used)))
+            }
+        }
+        .frame(height: 8)
+        .accessibilityElement()
+        .accessibilityLabel(Text(tr("Zajęte miejsce", "Used space")))
+        .accessibilityValue(Text("\(Int(used * 100))%"))
     }
 }
 

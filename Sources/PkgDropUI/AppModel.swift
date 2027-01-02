@@ -282,6 +282,8 @@ public final class AppModel: ObservableObject {
 
     /// A transfer could be disturbed, and the program must not be started twice at once.
     var canReadSpace: Bool { console != nil && active == nil && !readingSpace }
+    /// The card at the top of the queue: once the user has turned it on, or when the installer itself gives the value.
+    var showsSpace: Bool { console != nil && (settings.readsSpace || free != nil) }
     var spaceIsFresh: Bool { storage.map { Date().timeIntervalSince($0.date) < 90 } ?? false }
 
     func checkSpace() {

@@ -125,7 +125,20 @@ final class UITests: XCTestCase {
         try shot(RootView(model: model), "8-miejsce-ciemny", 960, 620, dark: true)
         model.readingSpace = true
         try shot(RootView(model: model), "8-sprawdza", 960, 620, dark: true)
-        model.readingSpace = false; model.settings.readsSpace = false
+        model.readingSpace = false
+        let fits = model.items
+        var big = item("Górski Szlak", .game, "1.00", 92_000_000_000, .waiting, id: "GRA000001"); big.info.title = "Górski Szlak"
+        model.items = [big]
+        try shot(RootView(model: model), "8-za-duzo", 960, 620)
+        model.items = []
+        model.storage = nil
+        try shot(RootView(model: model), "8-brak", 960, 620, dark: true)
+        model.storage = Storage(volumes: [.init(path: "/user", total: 408_485_543_936, free: 74_515_877_888), .init(path: "/mnt/ext0", total: 1_900_000_000_000, free: 1_187_840_000_000)])
+        model.online = false
+        try shot(RootView(model: model), "8-zewnetrzny", 960, 620, dark: true)
+        model.online = true
+        model.items = fits
+        model.settings.readsSpace = false
         let before = model.items
         model.items[0].state = .sending; model.items[0].note = nil; model.items[0].speed = 3_900_000; model.items[0].background = true
         try shot(RootView(model: model), "1-w-tle", 960, 620, dark: true)

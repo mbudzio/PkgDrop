@@ -2,6 +2,11 @@
 
 A heading that ends in "(pre-release)" creates a pre-release on GitHub. Removing the marker turns it into a regular release.
 
+## 2.3.1
+
+- The PS4's free space is now large and at the top of the queue, with a bar that shows how
+  full the drive is. It turns orange when space is low or the queue won't fit.
+
 ## 2.3
 
 - Free space on the PS4, always up to date and with any installer. When you turn it on,
