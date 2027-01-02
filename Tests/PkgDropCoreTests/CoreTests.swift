@@ -569,6 +569,7 @@ final class CoreTests: XCTestCase {
         try queue.add(link: "http://127.0.0.1:\(web.port)/plik%20testowy.pkg")
         wait(.done, 0, 20)
         XCTAssertEqual(ps4.with { ps4.tasks.values.first?.data }, d)
+        XCTAssertEqual(queue.snapshot().first?.direct, false, "Plik poszedł przez Maca")
         usleep(500_000)
         let left = try FileManager.default.contentsOfDirectory(atPath: queue.folder.path)
         XCTAssertEqual(left, [], "Kopia powinna zniknąć po wysłaniu")

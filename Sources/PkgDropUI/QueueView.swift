@@ -347,6 +347,9 @@ struct QueueRow: View {
                 }
             }
             .foregroundColor(.mute).monospacedDigit()
+            if let r = route {
+                Text(r).foregroundColor(.mute).fixedSize(horizontal: false, vertical: true)
+            }
             if item.background, item.note == nil {
                 Text(tr("PS4 pobiera w tle. Instalator jest uśpiony, więc pauza i przerwanie zadziałają po powrocie do niego.",
                         "The PS4 is downloading in the background. The installer is asleep, so pause and stop work once you return to it."))
@@ -354,6 +357,15 @@ struct QueueRow: View {
             }
             if let n = item.note { Text(n.text).foregroundColor(.bad).fixedSize(horizontal: false, vertical: true) }
         }
+    }
+
+    /// Whether closing the Mac's lid stops this transfer.
+    private var route: String? {
+        if item.installing || item.state == .connecting { return nil }
+        if item.direct, item.state != .fetching {
+            return tr("PS4 pobiera sama z internetu. Możesz zamknąć Maca.", "The PS4 downloads it from the internet itself. You can close the Mac.")
+        }
+        return tr("Plik idzie przez Maca. Nie zamykaj pokrywy.", "The file goes through the Mac. Keep the lid open.")
     }
 
     private var progress: String {

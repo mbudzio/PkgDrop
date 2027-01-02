@@ -59,6 +59,8 @@ public struct QueueItem: Identifiable, Equatable {
     public var installed = false
     /// The installer is asleep (for example during a game), but the console keeps downloading.
     public var background = false
+    /// The console downloads straight from the internet; the file doesn't pass through the Mac.
+    public var direct = false
     /// Files that make up the package; more than one when it is split.
     public var pieces = 1
     public init() {}
@@ -914,7 +916,9 @@ public final class SendQueue: @unchecked Sendable {
     }
 
     private func watch(_ it: Item, _ ps4: PS4Client, _ task: Int64, link: Bool, paused start: Bool = false) throws {
-        var paused = start, last: Int64 = -1, moved = Date(), unknown = 0, cmdTries = 0
+        var paused = start, last: Int64 = -1, moved = Date(), unknown = 0, cmdTries = 0, seen = Date()
+        sync { it.view.direct = link }
+        log(link ? "Route: the PS4 downloads from the internet itself" : "Route: the file is served from this Mac")
         while true {
             let (cancel, want, skip) = sync { () -> (Bool, Bool, Bool) in
                 if !it.cancelled && !stopped && !it.skip && it.wantPause == paused { lock.wait(until: Date().addingTimeInterval(tick)) }
@@ -976,6 +980,10 @@ public final class SendQueue: @unchecked Sendable {
             // warning (e.g. a command the console ignored) and drop the note hold.
             if advanced, !paused { sync { it.view.note = nil; it.noteUntil = .distantPast }; cmdTries = 0 }
             if p == nil, full { return }
+            // A long gap between checks means the Mac slept. That time says nothing about the
+            // console, and the network may not be back yet.
+            if Date().timeIntervalSince(seen) > 60 { moved = Date(); unknown = 0; log("The Mac was asleep; checking the PS4 again") }
+            seen = Date()
             let still = Date().timeIntervalSince(moved)
             if unknown > 3, still > silence {
                 if it.view.size > 0, Double(now) >= Double(it.view.size) * 0.99 { return }

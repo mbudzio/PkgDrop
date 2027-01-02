@@ -2,6 +2,11 @@
 
 A heading that ends in "(pre-release)" creates a pre-release on GitHub. Removing the marker turns it into a regular release.
 
+## 2.3.2
+
+- Each transfer says whether it goes through the Mac, so you know if you can close the lid.
+- A transfer is no longer reported as stalled right after the Mac wakes up.
+
 ## 2.3.1
 
 - The PS4's free space is now large and at the top of the queue, with a bar that shows how
